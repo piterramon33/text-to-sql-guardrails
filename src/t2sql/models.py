@@ -77,6 +77,10 @@ class ConfirmRequest(BaseModel):
     token: str
 
 
+class ValidateRequest(BaseModel):
+    sql: str = Field(max_length=20_000)
+
+
 class QueryResponse(BaseModel):
     """Everything a user needs to audit the answer: the SQL that ran, why, and how sure we are."""
 

@@ -16,6 +16,9 @@ dependencies = [
     "pydantic-settings>=2.3",
 ]
 
+[project.scripts]
+t2sql-ask = "t2sql.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",

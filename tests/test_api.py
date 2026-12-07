@@ -113,6 +113,16 @@ def test_expensive_plan_is_rejected(make_pipeline, settings) -> None:
     assert target.ran == []
 
 
+def test_validate_endpoint_never_executes(make_pipeline) -> None:
+    sandbox, target = FakeExecutor("sandbox"), FakeExecutor("target")
+    with client_for(make_pipeline(FakeGenerator(), sandbox, target)) as c:
+        ok = c.post("/validate", json={"sql": "SELECT name FROM customers"}).json()
+        bad = c.post("/validate", json={"sql": "DELETE FROM orders"}).json()
+    assert ok["passed"] is True and ok["tables"] == ["customers"]
+    assert bad["passed"] is False and bad["violation_code"] == "not_a_select"
+    assert sandbox.ran == [] and target.ran == []
+
+
 def test_schema_endpoint(make_pipeline) -> None:
     with client_for(make_pipeline(FakeGenerator())) as c:
         assert c.get("/schema").json()["tables"] == ["customers", "orders"]

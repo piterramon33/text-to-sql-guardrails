@@ -48,6 +48,13 @@ class Pipeline:
         self._audit(resp)
         return resp
 
+    def check(self, sql: str) -> GuardrailReport:
+        """Guardrails only, for auditing a piece of SQL. Nothing is executed."""
+        try:
+            return self._validate(sql).report()
+        except GuardrailViolation as e:
+            return e.report()
+
     def confirm(self, token: str) -> QueryResponse | None:
         pending = self.store.pop(token)
         if pending is None:

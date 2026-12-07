@@ -11,7 +11,13 @@ from fastapi import FastAPI, HTTPException, Request
 from t2sql.config import Settings, get_settings
 from t2sql.executor import PostgresExecutor
 from t2sql.llm import ClaudeSQLGenerator
-from t2sql.models import ConfirmRequest, QueryRequest, QueryResponse
+from t2sql.models import (
+    ConfirmRequest,
+    GuardrailReport,
+    QueryRequest,
+    QueryResponse,
+    ValidateRequest,
+)
 from t2sql.pipeline import Pipeline
 from t2sql.schema import introspect
 
@@ -95,6 +101,11 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
         if resp is None:
             raise HTTPException(404, "Unknown or expired confirmation token.")
         return resp
+
+    @app.post("/validate", response_model=GuardrailReport, response_model_exclude_none=True)
+    def validate(body: ValidateRequest, request: Request) -> GuardrailReport:
+        """Run only the guardrails on a piece of SQL. Nothing is executed."""
+        return get_pipeline(request).check(body.sql)
 
     return app
 

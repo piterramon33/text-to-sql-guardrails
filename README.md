@@ -6,6 +6,13 @@ alongside the results so you can check it.
 
 **Stack:** Python · Claude API · FastAPI · Pydantic · SQLAlchemy · PostgreSQL · sqlglot
 
+![Demo: Claude answers a clear question, a vague question waits for confirmation, and a DELETE hidden in a CTE is blocked](docs/demo.gif)
+
+<sub>Recorded from a live run (Claude Opus 5.5 and the demo Postgres) with
+[`scripts/make_demo_gif.py`](scripts/make_demo_gif.py). Each scene shows a real API response.
+The last scene sends SQL straight to the guardrails, because Claude is instructed not to write
+data-changing queries. See the plain-text transcript in [`docs/demo.txt`](docs/demo.txt).</sub>
+
 ```
 question ──► 01 Claude ──► 02 sqlglot ──► 03 sandbox ──► 04 confidence ──► 05 target DB
              schema +       one SELECT,    read-only      model score       read-only run,
@@ -54,6 +61,17 @@ curl -s localhost:8000/query -H 'content-type: application/json' \
   -d '{"question": "Revenue by product category, excluding cancelled orders"}' | jq
 ```
 
+### From the terminal
+
+```bash
+uv run t2sql-ask "Revenue by product category, excluding cancelled orders"
+uv run t2sql-ask --check "DELETE FROM orders"     # guardrails only; nothing is executed
+```
+
+`t2sql-ask` prints the status, the confidence and the reasons for it, the guardrail checks, the
+SQL that ran, and a table of results. For low-confidence answers it asks `Run it? [y/N]` before
+anything runs. Set `T2SQL_API_URL` if the API is not on `localhost:8000`.
+
 To run the API in Docker as well (experimental): `docker compose --profile api up -d --build`.
 If port 8000 is taken, set `API_PORT`.
 
@@ -99,6 +117,7 @@ curl -s localhost:8000/query/confirm -H 'content-type: application/json' -d '{"t
 |--------|------|------|---------|
 | `POST` | `/query` | `{"question": "..."}` | `status`: `executed`, `needs_confirmation`, `rejected`, `unanswerable`, or `error` |
 | `POST` | `/query/confirm` | `{"token": "..."}` | Runs the stored query; `404` if the token is unknown, used, or expired |
+| `POST` | `/validate` | `{"sql": "..."}` | Guardrail report for any SQL; never executes it |
 | `GET` | `/schema` | | Tables and the schema text the model sees |
 | `GET` | `/health` | | `{"status": "ok"}` |
 

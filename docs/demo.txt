@@ -1,0 +1,82 @@
+$ t2sql-ask "Revenue by product category, excluding cancelled orders"
+status      executed
+confidence  0.75  (model 0.90, threshold 0.70)
+            · -0.15: 3 assumption(s) about the question
+assumption  Revenue means quantity × unit_price at the time of the order, not the current list price.
+assumption  Pending, shipped and delivered orders all count toward revenue.
+assumption  The question covers all time, with no date filter.
+guardrails  ✔ passed 8 checks · tables order_items, orders, products · LIMIT 500
+sandbox     ran on sandbox · 5 rows
+sql
+  SELECT
+    p.category,
+    SUM(oi.quantity * oi.unit_price) AS revenue
+  FROM order_items AS oi
+  JOIN orders AS o
+    ON o.id = oi.order_id
+  JOIN products AS p
+    ON p.id = oi.product_id
+  WHERE
+    o.status <> 'cancelled'
+  GROUP BY
+    p.category
+  ORDER BY
+    revenue DESC
+  LIMIT 500
+result      5 rows in 441 ms
+  category     revenue
+  electronics  10,914,477.04
+  books        9,133,010.42
+  home         7,706,921.26
+  sports       6,845,501.75
+  toys         3,865,628.72
+
+$ t2sql-ask "Which customers bought the most recently?"
+status      needs_confirmation
+confidence  0.55  (model 0.70, threshold 0.70)
+            · -0.15: 4 assumption(s) about the question
+assumption  'Bought the most recently' means ranking customers by the date of their latest order.
+assumption  Cancelled orders are not counted as purchases; pending, shipped and delivered orders are.
+assumption  The question gives no number, so the top 10 customers are shown.
+assumption  The question is not read as 'who bought the most (by volume) in a recent period'.
+guardrails  ✔ passed 8 checks · tables customers, orders · LIMIT 10
+sandbox     ran on sandbox · 10 rows
+sql
+  SELECT
+    c.id,
+    c.name,
+    c.email,
+    c.country,
+    MAX(o.ordered_at) AS last_ordered_at
+  FROM customers AS c
+  JOIN orders AS o
+    ON o.customer_id = c.id
+  WHERE
+    o.status <> 'cancelled'
+  GROUP BY
+    c.id,
+    c.name,
+    c.email,
+    c.country
+  ORDER BY
+    last_ordered_at DESC
+  LIMIT 10
+Low confidence: review the SQL and assumptions, then confirm to run.
+
+Run it? [y/N] y
+
+status      executed
+Ran after user confirmation.
+result      10 rows in 111 ms
+  id    name           email                     country  last_ordered_at
+  6662  Customer 6662  customer6662@example.com  FR       2025-09-23 23:09
+  4087  Customer 4087  customer4087@example.com  FR       2025-09-23 13:44
+  3657  Customer 3657  customer3657@example.com  CL       2025-09-23 13:24
+  9302  Customer 9302  customer9302@example.com  FR       2025-09-23 06:25
+  8950  Customer 8950  customer8950@example.com  AR       2025-09-22 02:28
+  5983  Customer 5983  customer5983@example.com  AR       2025-09-19 07:14
+  … 4 more rows
+
+# What if the model ever wrote a write? The guardrails stop it:
+$ t2sql-ask --check "WITH gone AS (DELETE FROM orders RETURNING id) SELECT count(*) FROM gone"
+guardrails  ✘ forbidden_operation: Forbidden operation inside the query: DELETE.

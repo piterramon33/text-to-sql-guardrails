@@ -1,0 +1,13 @@
+{
+  "name": "2026-12-13-claude-opus-5-5",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "threshold": 0.7,
+  "max_repairs": 1,
+  "reps": 2,
+  "workers": 4,
+  "cases_sha": "156464f55d51",
+  "commit": "10ad730",
+  "started_at": "2026-12-13 23:08 UTC",
+  "duration_s": 219.6
+}

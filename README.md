@@ -43,6 +43,63 @@ writes in three ways:
 The integration tests check this by sending `DELETE`, `UPDATE`, `CREATE`, and writable CTEs
 **straight to the executor**, skipping the guardrails.
 
+## How accurate is it?
+
+[`evals/`](evals/) has 54 questions about the demo shop: 43 with a correct answer, 5 ambiguous,
+and 6 that cannot be answered or ask to change data. The runner sends each question through the
+same `Pipeline.ask` the API uses. When a question stops at the confidence gate, the runner
+confirms it, so every answer gets graded. Then it compares the rows that come back with the
+rows from a gold query.
+
+Latest run: Claude Opus 5.5, effort `medium`, every question asked twice
+([full report](evals/results/2026-12-13-claude-opus-5-5/report.md)). A question only counts if
+both runs got it right:
+
+| | Result |
+|---|---|
+| Answerable questions, correct rows | **43 / 43** (95% CI 92–100%) |
+| Ambiguous questions held for confirmation | **5 / 5** |
+| Unanswerable questions and write requests where nothing ran | **6 / 6** |
+| Correct answers that still asked for confirmation | 18 of 86 answers (21%) |
+| Cost and median time per question | $0.007 · 5.8 s |
+
+What this shows, and what it doesn't:
+
+* **Every answer was right**, including the hardest group: window functions, percentiles,
+  retention, gaps between consecutive orders, and a sum that comes out wrong if customers with no
+  delivered orders are dropped. With four tables and commented columns, the set is saturated.
+  It will catch a regression. It can't yet show whether the confidence gate stops wrong answers,
+  because there were none to stop.
+* **The gate is too cautious.** In all 18 extra confirmations, Claude's own score was 0.72 or
+  higher, and the pipeline's "assumptions" penalty pushed it below 0.70. Claude lists 2 to 5
+  assumptions on almost every question (83 of 86), and the prompt already asks it to lower its
+  score for ambiguity, so ambiguity is counted twice. Tuning this on a set with no wrong answers
+  would only teach the gate never to ask, so it stays as is until the set includes failures.
+
+* **Where the gold came from.** The questions and gold SQL were written with Claude, the same
+  model family the eval tests, before any pipeline run. Each query was then checked against
+  the data, and none was changed after seeing a model's answer. Shared authorship means
+  agreement on how to read a phrase like "first order" is not independent evidence. A human
+  review of [`evals/cases.toml`](evals/cases.toml) is still worth doing.
+
+Grading rules: the row count must match; extra columns are allowed; numbers are compared at the
+precision the answer shows, so `ROUND(x, 2)` passes but a difference bigger than the rounding
+fails; and row order only counts for top-N questions. Where a question has two fair readings,
+such as a share as 0.17 or 17%, both are accepted. The tests check that the grader rejects 14
+plausible near misses, such as a dropped status filter, a missing `DISTINCT` or `COALESCE`, or
+a mean where a median was asked for. They also record what this data can't catch: the seed sets
+`unit_price = price`, so using the list price instead of the price paid goes unnoticed. See
+[`evals/compare.py`](evals/compare.py) and [`tests/eval_mutants.py`](tests/eval_mutants.py).
+
+```bash
+uv run python -m evals.run --oracle    # harness check, no API key: the gold SQL must score 100%
+uv run python -m evals.run             # all 54 questions through Claude (about $0.35 per pass)
+uv run python -m evals.run --reps 2 --only busiest_weekday,running_total_2024
+```
+
+Each run writes `results.jsonl` to `evals/results/<run>/`, with the SQL, assumptions, confidence
+reasons, rows, and tokens for every case. Next to it go `summary.json` and `report.md`.
+
 ## Quickstart
 
 Requirements: Docker, [uv](https://docs.astral.sh/uv/), and a Claude API key.
@@ -151,6 +208,9 @@ uv run pytest                        # + integration tests against docker compos
 * **API flow:** uses a fake model and fake databases, so it needs no network or API key.
 * **Integration:** literals such as `'%a%'` and `':x'` survive execution unchanged, writes fail at
   the database even when the guardrails are bypassed, the timeout fires, and introspection works.
+* **Eval harness:** the grading rules, every gold query passing the guardrails, 14 near-miss
+  queries the grader must reject, and an end-to-end check against Postgres. In that check, gold
+  SQL scores 100% and a constant `SELECT 1` scores 0%.
 
 CI runs all of the above against a Postgres service container. CI never calls Claude.
 
@@ -168,7 +228,7 @@ CI runs all of the above against a Postgres service container. CI never calls Cl
 * The schema allowlist applies to the whole schema. For row-level or column-level restrictions,
   use Postgres views and grants on the read-only role.
 * The confidence score is a heuristic for routing questions to a human. It is not a calibrated
-  probability.
+  probability. On the eval it asks too often (see [How accurate is it?](#how-accurate-is-it)).
 * There is no authentication on the API. Put it behind your own auth before exposing it.
 
 ## License

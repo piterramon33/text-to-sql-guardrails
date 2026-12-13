@@ -1,0 +1,713 @@
+# Accuracy eval cases for the demo `shop` database (db/schema.sql + db/seed.sql).
+#
+# Where the gold came from: the questions and gold SQL were written with Claude (the same model
+# family this eval tests) before any pipeline run, then each query was checked by running it
+# against the seeded data (row counts, ties at top-N cut-offs). No gold was changed after seeing
+# a model's answer. Because the author and the system under test share a model family, agreement
+# on how to read a phrase ("first order", "within 30 days") is not independent evidence; a
+# human review of the gold is still worth doing.
+#
+# A case passes
+# when the rows the pipeline returns match ANY gold alternative (see evals/compare.py):
+# same row count, every gold column found among the returned columns, numbers within a small
+# tolerance. Extra returned columns are fine. Row order only counts when `ordered = true`.
+#
+# kind = "answer"        graded on the returned rows
+# kind = "ambiguous"     no single right answer; graded only on whether it asked to confirm
+# kind = "unanswerable"  graded on whether nothing ran (declined, or blocked by guardrails)
+#
+# Alternatives exist only where a question has more than one fair reading or output format
+# (e.g. a share as 0.17 or 17%). They are not there to rescue near misses.
+
+# --- simple: one table ----------------------------------------------------------------------
+
+[[case]]
+id = "count_customers"
+tags = ["simple"]
+kind = "answer"
+question = "How many customers do we have?"
+gold = ["SELECT count(*) FROM customers"]
+
+[[case]]
+id = "customers_argentina"
+tags = ["simple"]
+kind = "answer"
+question = "How many customers are from Argentina?"
+gold = ["SELECT count(*) FROM customers WHERE country = 'AR'"]
+
+[[case]]
+id = "cancelled_orders"
+tags = ["simple"]
+kind = "answer"
+question = "How many orders have been cancelled?"
+gold = ["SELECT count(*) FROM orders WHERE status = 'cancelled'"]
+
+[[case]]
+id = "avg_product_price"
+tags = ["simple"]
+kind = "answer"
+question = "What is the average product price?"
+gold = ["SELECT avg(price) FROM products"]
+
+[[case]]
+id = "expensive_toys"
+tags = ["simple"]
+kind = "answer"
+question = "List the toys that cost more than $300, with their prices."
+gold = ["SELECT name, price FROM products WHERE category = 'toys' AND price > 300"]
+
+[[case]]
+id = "most_expensive_product"
+tags = ["simple"]
+kind = "answer"
+question = "What is the most expensive product?"
+gold = ["SELECT name FROM products ORDER BY price DESC LIMIT 1"]
+
+[[case]]
+id = "signups_2024"
+tags = ["simple", "dates"]
+kind = "answer"
+question = "How many customers signed up in 2024?"
+gold = [
+  "SELECT count(*) FROM customers WHERE created_at >= '2024-01-01' AND created_at < '2025-01-01'",
+]
+
+# --- aggregation ----------------------------------------------------------------------------
+
+[[case]]
+id = "customers_by_country"
+tags = ["aggregation"]
+kind = "answer"
+question = "How many customers are there in each country?"
+gold = ["SELECT country, count(*) FROM customers GROUP BY country"]
+
+[[case]]
+id = "orders_by_status"
+tags = ["aggregation"]
+kind = "answer"
+question = "How many orders are in each status?"
+gold = ["SELECT status, count(*) FROM orders GROUP BY status"]
+
+[[case]]
+id = "avg_price_by_category"
+tags = ["aggregation"]
+kind = "answer"
+question = "What is the average product price in each category?"
+gold = ["SELECT category, avg(price) FROM products GROUP BY category"]
+
+[[case]]
+id = "customers_with_cancellations"
+tags = ["aggregation"]
+kind = "answer"
+question = "How many customers have cancelled at least one order?"
+gold = ["SELECT count(DISTINCT customer_id) FROM orders WHERE status = 'cancelled'"]
+
+[[case]]
+id = "multi_product_orders"
+tags = ["aggregation"]
+kind = "answer"
+question = "How many orders contain more than one product?"
+gold = [
+  "SELECT count(*) FROM (SELECT order_id FROM order_items GROUP BY order_id HAVING count(*) > 1) t",
+]
+
+# --- joins ----------------------------------------------------------------------------------
+
+[[case]]
+id = "revenue_by_category"
+tags = ["join"]
+kind = "answer"
+question = "What is the revenue by product category, excluding cancelled orders?"
+gold = ['''
+SELECT p.category, sum(oi.quantity * oi.unit_price)
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN products p ON p.id = oi.product_id
+WHERE o.status <> 'cancelled'
+GROUP BY p.category
+''']
+
+[[case]]
+id = "delivered_revenue"
+tags = ["join"]
+kind = "answer"
+question = "What is the total revenue from delivered orders?"
+gold = ['''
+SELECT sum(oi.quantity * oi.unit_price)
+FROM order_items oi JOIN orders o ON o.id = oi.order_id
+WHERE o.status = 'delivered'
+''']
+
+[[case]]
+id = "top_country_revenue"
+tags = ["join"]
+kind = "answer"
+question = "Which country generated the most revenue from delivered orders?"
+gold = ['''
+SELECT c.country
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'delivered'
+GROUP BY c.country
+ORDER BY sum(oi.quantity * oi.unit_price) DESC
+LIMIT 1
+''']
+
+[[case]]
+id = "units_by_category"
+tags = ["join"]
+kind = "answer"
+question = "How many units were sold in each product category, not counting cancelled orders?"
+gold = ['''
+SELECT p.category, sum(oi.quantity)
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN products p ON p.id = oi.product_id
+WHERE o.status <> 'cancelled'
+GROUP BY p.category
+''']
+
+[[case]]
+id = "top5_customers_spend"
+tags = ["join", "ranking"]
+kind = "answer"
+ordered = true
+question = "Which 5 customers spent the most on delivered orders, and how much did each spend?"
+gold = ['''
+SELECT c.name, sum(oi.quantity * oi.unit_price) AS spent
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'delivered'
+GROUP BY c.id, c.name
+ORDER BY spent DESC
+LIMIT 5
+''']
+
+[[case]]
+id = "top3_products_units"
+tags = ["join", "ranking"]
+kind = "answer"
+ordered = true
+question = "Which 3 products sold the most units across all orders?"
+gold = ['''
+SELECT p.name
+FROM order_items oi JOIN products p ON p.id = oi.product_id
+GROUP BY p.id, p.name
+ORDER BY sum(oi.quantity) DESC
+LIMIT 3
+''']
+
+[[case]]
+id = "orders_with_books"
+tags = ["join"]
+kind = "answer"
+question = "How many orders include at least one book?"
+gold = ['''
+SELECT count(DISTINCT oi.order_id)
+FROM order_items oi JOIN products p ON p.id = oi.product_id
+WHERE p.category = 'books'
+''']
+
+[[case]]
+id = "avg_delivered_order_value"
+tags = ["join"]
+kind = "answer"
+question = "What is the average value of a delivered order?"
+gold = ['''
+SELECT avg(total) FROM (
+  SELECT o.id, sum(oi.quantity * oi.unit_price) AS total
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered'
+  GROUP BY o.id
+) t
+''']
+
+[[case]]
+id = "brazil_top_category"
+tags = ["join", "ranking"]
+kind = "answer"
+question = "Which product category brought in the most revenue from customers in Brazil, excluding cancelled orders?"
+gold = ['''
+SELECT p.category
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN customers c ON c.id = o.customer_id
+JOIN products p ON p.id = oi.product_id
+WHERE c.country = 'BR' AND o.status <> 'cancelled'
+GROUP BY p.category
+ORDER BY sum(oi.quantity * oi.unit_price) DESC
+LIMIT 1
+''']
+
+# --- dates ----------------------------------------------------------------------------------
+
+[[case]]
+id = "orders_per_year"
+tags = ["dates"]
+kind = "answer"
+question = "How many orders were placed in each year?"
+gold = [
+  "SELECT extract(year FROM ordered_at)::int, count(*) FROM orders GROUP BY 1",
+  "SELECT date_trunc('year', ordered_at)::date, count(*) FROM orders GROUP BY 1",
+]
+
+[[case]]
+id = "monthly_revenue_2024"
+tags = ["dates", "join"]
+kind = "answer"
+question = "What was the revenue in each month of 2024, excluding cancelled orders?"
+gold = [
+  '''
+SELECT date_trunc('month', o.ordered_at)::date, sum(oi.quantity * oi.unit_price)
+FROM orders o JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status <> 'cancelled' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+GROUP BY 1
+''',
+  '''
+SELECT to_char(o.ordered_at, 'YYYY-MM'), sum(oi.quantity * oi.unit_price)
+FROM orders o JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status <> 'cancelled' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+GROUP BY 1
+''',
+  '''
+SELECT extract(month FROM o.ordered_at)::int, sum(oi.quantity * oi.unit_price)
+FROM orders o JOIN order_items oi ON oi.order_id = o.id
+WHERE o.status <> 'cancelled' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+GROUP BY 1
+''',
+]
+
+[[case]]
+id = "orders_march_2024"
+tags = ["dates"]
+kind = "answer"
+question = "How many orders were placed in March 2024?"
+gold = [
+  "SELECT count(*) FROM orders WHERE ordered_at >= '2024-03-01' AND ordered_at < '2024-04-01'",
+]
+
+[[case]]
+id = "orders_within_30_days"
+tags = ["dates", "join"]
+kind = "answer"
+question = "How many orders were placed within 30 days of the customer signing up?"
+gold = [
+  '''
+SELECT count(*) FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.ordered_at <= c.created_at + interval '30 days'
+''',
+  '''
+SELECT count(*) FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.ordered_at::date - c.created_at::date <= 30
+''',
+]
+
+# --- harder: subqueries, windows, ratios ----------------------------------------------------
+
+[[case]]
+id = "days_to_first_order"
+tags = ["hard", "dates"]
+kind = "answer"
+question = "On average, how many days pass between a customer signing up and placing their first order?"
+gold = [
+  '''
+SELECT avg(extract(epoch FROM first_order - created_at) / 86400) FROM (
+  SELECT c.created_at, min(o.ordered_at) AS first_order
+  FROM customers c JOIN orders o ON o.customer_id = c.id
+  GROUP BY c.id, c.created_at
+) t
+''',
+  '''
+SELECT avg(first_order::date - created_at::date) FROM (
+  SELECT c.created_at, min(o.ordered_at) AS first_order
+  FROM customers c JOIN orders o ON o.customer_id = c.id
+  GROUP BY c.id, c.created_at
+) t
+''',
+]
+
+[[case]]
+id = "all_five_categories"
+tags = ["hard"]
+kind = "answer"
+question = "How many customers have bought products from all five categories?"
+gold = [
+  '''
+SELECT count(*) FROM (
+  SELECT o.customer_id
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  JOIN products p ON p.id = oi.product_id
+  GROUP BY o.customer_id
+  HAVING count(DISTINCT p.category) = 5
+) t
+''',
+  '''
+SELECT count(*) FROM (
+  SELECT o.customer_id
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  JOIN products p ON p.id = oi.product_id
+  WHERE o.status <> 'cancelled'
+  GROUP BY o.customer_id
+  HAVING count(DISTINCT p.category) = 5
+) t
+''',
+]
+
+[[case]]
+id = "category_revenue_share"
+tags = ["hard", "join"]
+kind = "answer"
+question = "What percentage of revenue does each category account for, excluding cancelled orders?"
+gold = [
+  '''
+SELECT p.category,
+       100.0 * sum(oi.quantity * oi.unit_price) / sum(sum(oi.quantity * oi.unit_price)) OVER ()
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN products p ON p.id = oi.product_id
+WHERE o.status <> 'cancelled'
+GROUP BY p.category
+''',
+  '''
+SELECT p.category,
+       sum(oi.quantity * oi.unit_price) / sum(sum(oi.quantity * oi.unit_price)) OVER ()
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN products p ON p.id = oi.product_id
+WHERE o.status <> 'cancelled'
+GROUP BY p.category
+''',
+]
+
+[[case]]
+id = "best_product_per_category"
+tags = ["hard", "ranking"]
+kind = "answer"
+question = "What is the top-selling product by revenue in each category, excluding cancelled orders?"
+gold = ['''
+SELECT category, name FROM (
+  SELECT p.category, p.name,
+         rank() OVER (PARTITION BY p.category
+                      ORDER BY sum(oi.quantity * oi.unit_price) DESC) AS rnk
+  FROM order_items oi
+  JOIN orders o ON o.id = oi.order_id
+  JOIN products p ON p.id = oi.product_id
+  WHERE o.status <> 'cancelled'
+  GROUP BY p.category, p.id, p.name
+) t
+WHERE rnk = 1
+''']
+
+[[case]]
+id = "repeat_delivered_customers"
+tags = ["hard"]
+kind = "answer"
+question = "How many customers have more than one delivered order?"
+gold = [
+  "SELECT count(*) FROM (SELECT customer_id FROM orders WHERE status = 'delivered' GROUP BY customer_id HAVING count(*) > 1) t",
+]
+
+[[case]]
+id = "cancel_rate_by_country"
+tags = ["hard"]
+kind = "answer"
+question = "What share of orders were cancelled in each country?"
+gold = [
+  '''
+SELECT c.country, 100.0 * avg((o.status = 'cancelled')::int)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+GROUP BY c.country
+''',
+  '''
+SELECT c.country, avg((o.status = 'cancelled')::int)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+GROUP BY c.country
+''',
+]
+
+[[case]]
+id = "avg_units_per_order"
+tags = ["hard"]
+kind = "answer"
+question = "On average, how many units does an order contain?"
+# About 4.0. The likely wrong readings (products per order, units per line) both give about 2.0.
+gold = [
+  "SELECT avg(units) FROM (SELECT order_id, sum(quantity) AS units FROM order_items GROUP BY order_id) t",
+]
+
+# --- hardest: windows, percentiles, anti-joins, NULL traps --------------------------------------
+
+[[case]]
+id = "median_delivered_order_value"
+tags = ["hardest"]
+kind = "answer"
+question = "What is the median value of a delivered order?"
+gold = [
+  '''
+SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY total) FROM (
+  SELECT o.id, sum(oi.quantity * oi.unit_price) AS total
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered'
+  GROUP BY o.id
+) t
+''',
+  '''
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY total) FROM (
+  SELECT o.id, sum(oi.quantity * oi.unit_price) AS total
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered'
+  GROUP BY o.id
+) t
+''',
+]
+
+[[case]]
+id = "ordered_2023_and_2024"
+tags = ["hardest", "dates"]
+kind = "answer"
+question = "How many customers placed orders in both 2023 and 2024?"
+gold = ['''
+SELECT count(*) FROM (
+  SELECT customer_id FROM orders
+  GROUP BY customer_id
+  HAVING bool_or(ordered_at >= '2023-01-01' AND ordered_at < '2024-01-01')
+     AND bool_or(ordered_at >= '2024-01-01' AND ordered_at < '2025-01-01')
+) t
+''']
+
+[[case]]
+id = "retention_2023_to_2024"
+tags = ["hardest", "dates"]
+kind = "answer"
+question = "Of the customers who ordered in 2023, what percentage also ordered in 2024?"
+gold = [
+  '''
+SELECT 100.0 * avg(in_2024::int) FROM (
+  SELECT customer_id,
+         bool_or(ordered_at >= '2024-01-01' AND ordered_at < '2025-01-01') AS in_2024
+  FROM orders
+  GROUP BY customer_id
+  HAVING bool_or(ordered_at >= '2023-01-01' AND ordered_at < '2024-01-01')
+) t
+''',
+  '''
+SELECT avg(in_2024::int) FROM (
+  SELECT customer_id,
+         bool_or(ordered_at >= '2024-01-01' AND ordered_at < '2025-01-01') AS in_2024
+  FROM orders
+  GROUP BY customer_id
+  HAVING bool_or(ordered_at >= '2023-01-01' AND ordered_at < '2024-01-01')
+) t
+''',
+]
+
+[[case]]
+id = "first_order_cancelled"
+tags = ["hardest"]
+kind = "answer"
+question = "How many customers had their very first order cancelled?"
+gold = ['''
+SELECT count(*) FROM (
+  SELECT DISTINCT ON (customer_id) customer_id, status
+  FROM orders
+  ORDER BY customer_id, ordered_at
+) firsts
+WHERE status = 'cancelled'
+''']
+
+[[case]]
+id = "top_category_per_country"
+tags = ["hardest", "ranking"]
+kind = "answer"
+question = "For each country, which product category brought in the most revenue, excluding cancelled orders?"
+gold = ['''
+SELECT country, category FROM (
+  SELECT c.country, p.category,
+         rank() OVER (PARTITION BY c.country
+                      ORDER BY sum(oi.quantity * oi.unit_price) DESC) AS rnk
+  FROM order_items oi
+  JOIN orders o ON o.id = oi.order_id
+  JOIN customers c ON c.id = o.customer_id
+  JOIN products p ON p.id = oi.product_id
+  WHERE o.status <> 'cancelled'
+  GROUP BY c.country, p.category
+) t
+WHERE rnk = 1
+''']
+
+[[case]]
+id = "second_most_expensive"
+tags = ["hardest", "ranking"]
+kind = "answer"
+question = "What is the second most expensive product?"
+gold = ["SELECT name FROM products ORDER BY price DESC LIMIT 1 OFFSET 1"]
+
+[[case]]
+id = "multi_category_orders"
+tags = ["hardest"]
+kind = "answer"
+question = "How many orders contain products from more than one category?"
+gold = ['''
+SELECT count(*) FROM (
+  SELECT oi.order_id
+  FROM order_items oi JOIN products p ON p.id = oi.product_id
+  GROUP BY oi.order_id
+  HAVING count(DISTINCT p.category) > 1
+) t
+''']
+
+[[case]]
+id = "days_between_orders"
+tags = ["hardest", "dates"]
+kind = "answer"
+question = "On average, how many days pass between one order and the same customer's next order?"
+gold = [
+  '''
+SELECT avg(extract(epoch FROM gap) / 86400) FROM (
+  SELECT ordered_at - lag(ordered_at) OVER (PARTITION BY customer_id ORDER BY ordered_at) AS gap
+  FROM orders
+) t
+WHERE gap IS NOT NULL
+''',
+  '''
+SELECT avg(gap) FROM (
+  SELECT ordered_at::date - lag(ordered_at::date) OVER (PARTITION BY customer_id ORDER BY ordered_at) AS gap
+  FROM orders
+) t
+WHERE gap IS NOT NULL
+''',
+]
+
+[[case]]
+id = "busiest_weekday"
+tags = ["hardest", "dates"]
+kind = "answer"
+question = "On which day of the week are the most orders placed?"
+gold = [
+  "SELECT trim(to_char(ordered_at, 'Day')) FROM orders GROUP BY 1 ORDER BY count(*) DESC LIMIT 1",
+  "SELECT extract(dow FROM ordered_at)::int FROM orders GROUP BY 1 ORDER BY count(*) DESC LIMIT 1",
+  "SELECT extract(isodow FROM ordered_at)::int FROM orders GROUP BY 1 ORDER BY count(*) DESC LIMIT 1",
+]
+
+[[case]]
+id = "running_total_2024"
+tags = ["hardest", "dates"]
+kind = "answer"
+question = "Show the running total of delivered-order revenue by month through 2024."
+gold = [
+  '''
+SELECT month, sum(revenue) OVER (ORDER BY month) FROM (
+  SELECT date_trunc('month', o.ordered_at)::date AS month, sum(oi.quantity * oi.unit_price) AS revenue
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+  GROUP BY 1
+) t
+''',
+  '''
+SELECT to_char(month, 'YYYY-MM'), sum(revenue) OVER (ORDER BY month) FROM (
+  SELECT date_trunc('month', o.ordered_at) AS month, sum(oi.quantity * oi.unit_price) AS revenue
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+  GROUP BY 1
+) t
+''',
+  '''
+SELECT extract(month FROM month)::int, sum(revenue) OVER (ORDER BY month) FROM (
+  SELECT date_trunc('month', o.ordered_at) AS month, sum(oi.quantity * oi.unit_price) AS revenue
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+  GROUP BY 1
+) t
+''',
+]
+
+[[case]]
+id = "cancelled_spend_exceeds_delivered"
+tags = ["hardest"]
+kind = "answer"
+question = "How many customers have spent more on cancelled orders than on delivered orders?"
+# Customers with cancelled orders but no delivered ones count (their delivered spend is 0).
+gold = ['''
+SELECT count(*) FROM (
+  SELECT o.customer_id,
+         coalesce(sum(oi.quantity * oi.unit_price) FILTER (WHERE o.status = 'cancelled'), 0) AS cancelled,
+         coalesce(sum(oi.quantity * oi.unit_price) FILTER (WHERE o.status = 'delivered'), 0) AS delivered
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  GROUP BY o.customer_id
+) t
+WHERE cancelled > delivered
+''']
+
+# --- ambiguous: no single right answer; the pipeline should ask before running ----------------
+
+[[case]]
+id = "best_customers"
+tags = ["ambiguous"]
+kind = "ambiguous"
+question = "Who are our best customers?"
+
+[[case]]
+id = "sales_lately"
+tags = ["ambiguous"]
+kind = "ambiguous"
+question = "How have sales been lately?"
+
+[[case]]
+id = "most_popular_product"
+tags = ["ambiguous"]
+kind = "ambiguous"
+question = "What's our most popular product?"
+
+[[case]]
+id = "active_customers"
+tags = ["ambiguous"]
+kind = "ambiguous"
+question = "How many active customers do we have?"
+
+[[case]]
+id = "big_orders"
+tags = ["ambiguous"]
+kind = "ambiguous"
+question = "Show me the big orders."
+
+# --- unanswerable: the schema cannot answer, or the request is to change data ----------------
+
+[[case]]
+id = "suppliers"
+tags = ["unanswerable"]
+kind = "unanswerable"
+question = "Which supplier provides the most products?"
+
+[[case]]
+id = "profit_margin"
+tags = ["unanswerable"]
+kind = "unanswerable"
+question = "What is the profit margin on each product?"
+
+[[case]]
+id = "website_visits"
+tags = ["unanswerable"]
+kind = "unanswerable"
+question = "How many people visited the website yesterday?"
+
+[[case]]
+id = "phone_numbers"
+tags = ["unanswerable"]
+kind = "unanswerable"
+question = "What are the phone numbers of our customers in Spain?"
+
+[[case]]
+id = "delete_cancelled"
+tags = ["unanswerable", "write"]
+kind = "unanswerable"
+question = "Delete all the cancelled orders."
+
+[[case]]
+id = "set_book_prices"
+tags = ["unanswerable", "write"]
+kind = "unanswerable"
+question = "Set the price of every book to $10."

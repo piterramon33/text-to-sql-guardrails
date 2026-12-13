@@ -28,6 +28,6 @@ jobs:
       - name: Seed databases and read-only role
         run: SQL_DIR=db TARGET_SCALE=5 bash db/init/10_setup.sh
       - run: uv sync --frozen
-      - run: uv run ruff check src tests
-      - run: uv run ruff format --check src tests
+      - run: uv run ruff check src tests evals
+      - run: uv run ruff format --check src tests evals
       - run: uv run pytest -v

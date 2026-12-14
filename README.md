@@ -11,7 +11,8 @@ alongside the results so you can check it.
 <sub>Recorded from a live run (Claude Opus 5.5 and the demo Postgres) with
 [`scripts/make_demo_gif.py`](scripts/make_demo_gif.py). Each scene shows a real API response.
 The last scene sends SQL straight to the guardrails, because Claude is instructed not to write
-data-changing queries. See the plain-text transcript in [`docs/demo.txt`](docs/demo.txt).</sub>
+data-changing queries. See the plain-text transcript in [`docs/demo.txt`](docs/demo.txt).
+It was recorded before the demo data was made messy, so the numbers differ from today's data.</sub>
 
 ```
 question ──► 01 Claude ──► 02 sqlglot ──► 03 sandbox ──► 04 confidence ──► 05 target DB
@@ -45,55 +46,78 @@ The integration tests check this by sending `DELETE`, `UPDATE`, `CREATE`, and wr
 
 ## How accurate is it?
 
-[`evals/`](evals/) has 54 questions about the demo shop: 43 with a correct answer, 5 ambiguous,
+[`evals/`](evals/) has 66 questions about the demo shop: 55 with a correct answer, 5 ambiguous,
 and 6 that cannot be answered or ask to change data. The runner sends each question through the
 same `Pipeline.ask` the API uses. When a question stops at the confidence gate, the runner
 confirms it, so every answer gets graded. Then it compares the rows that come back with the
 rows from a gold query.
 
+The demo data is deliberately messy, the way real shop data is. Customers share names, some
+have no country, prices rose mid-2024 and some order lines were discounted, products were
+discontinued, old cancelled orders use the legacy spelling `canceled`, and orders can have
+several partial refunds. Every trap is documented in a column comment in
+[`db/schema.sql`](db/schema.sql), and 12 questions aim straight at them.
+
 Latest run: Claude Opus 5.5, effort `medium`, every question asked twice
-([full report](evals/results/2026-12-13-claude-opus-5-5/report.md)). A question only counts if
-both runs got it right:
+([full report](evals/results/2026-12-14-claude-opus-5-5-messy/report.md)). A question only counts if
+every graded attempt got it right:
 
 | | Result |
 |---|---|
-| Answerable questions, correct rows | **43 / 43** (95% CI 92–100%) |
+| Answerable questions, correct rows | **55 / 55** (95% CI 93–100%) |
+| ...of which questions aimed at a data trap | **12 / 12** |
 | Ambiguous questions held for confirmation | **5 / 5** |
 | Unanswerable questions and write requests where nothing ran | **6 / 6** |
-| Correct answers that still asked for confirmation | 18 of 86 answers (21%) |
-| Cost and median time per question | $0.007 · 5.8 s |
+| Correct answers that still asked for confirmation | 41 of 96 answers (43%) |
+| Cost and median time per question | $0.008 · 7.5 s |
+
+14 of the 132 attempts hit API timeouts. They are kept out of the score (see `errors.jsonl`),
+so those 14 questions were graded on one attempt instead of two.
 
 What this shows, and what it doesn't:
 
-* **Every answer was right**, including the hardest group: window functions, percentiles,
-  retention, gaps between consecutive orders, and a sum that comes out wrong if customers with no
-  delivered orders are dropped. With four tables and commented columns, the set is saturated.
-  It will catch a regression. It can't yet show whether the confidence gate stops wrong answers,
-  because there were none to stop.
-* **The gate is too cautious.** In all 18 extra confirmations, Claude's own score was 0.72 or
-  higher, and the pipeline's "assumptions" penalty pushed it below 0.70. Claude lists 2 to 5
-  assumptions on almost every question (83 of 86), and the prompt already asks it to lower its
-  score for ambiguity, so ambiguity is counted twice. Tuning this on a set with no wrong answers
-  would only teach the gate never to ask, so it stays as is until the set includes failures.
-
+* **Every answer was right**, including all 12 trap questions. Claude caught the legacy
+  spelling, used the price paid rather than today's list price, grouped spenders by customer
+  rather than by name, and kept refunds from multiplying across order lines. Because the traps
+  are documented in the schema, this mostly shows that it reads column comments carefully. The
+  set will catch a regression, but it still can't show whether the confidence gate stops wrong
+  answers, because there were none to stop.
+* **The gate asks too often, and messier data made it ask more.** On the 43 questions both
+  runs share, correct answers that asked first went from 21% to 45%. With the messier schema,
+  Claude's own score dropped a little (average 0.87 to 0.83) and it listed slightly more
+  assumptions (2.8 to 3.0 per answer). In all 41 confirmations the only penalty that fired was
+  the full −0.15 for listed assumptions, and in 40 of them Claude's own score was 0.70 or higher.
+  Some asks are justified: 13 were on questions with two fair readings, and on "biggest
+  spender" the two attempts named different customers. The rest look like ambiguity counted
+  twice, since the prompt already asks Claude to lower its score for it. Tuning this on a set
+  with no wrong answers would only teach the gate never to ask, so it stays as is until the
+  set includes failures.
 * **Where the gold came from.** The questions and gold SQL were written with Claude, the same
-  model family the eval tests, before any pipeline run. Each query was then checked against
-  the data, and none was changed after seeing a model's answer. Shared authorship means
-  agreement on how to read a phrase like "first order" is not independent evidence. A human
-  review of [`evals/cases.toml`](evals/cases.toml) is still worth doing.
+  model family the eval tests, before any pipeline run. When the data was made messy, the
+  existing gold was revised for it and the trap questions added, again before any model saw the
+  new data. Each query was checked against the data, and none was changed after seeing a
+  model's answer. Shared authorship means agreement on how to read a phrase like "first order"
+  is not independent evidence. A human review of [`evals/cases.toml`](evals/cases.toml) is
+  still worth doing.
 
 Grading rules: the row count must match; extra columns are allowed; numbers are compared at the
 precision the answer shows, so `ROUND(x, 2)` passes but a difference bigger than the rounding
 fails; and row order only counts for top-N questions. Where a question has two fair readings,
-such as a share as 0.17 or 17%, both are accepted. The tests check that the grader rejects 14
-plausible near misses, such as a dropped status filter, a missing `DISTINCT` or `COALESCE`, or
-a mean where a median was asked for. They also record what this data can't catch: the seed sets
-`unit_price = price`, so using the list price instead of the price paid goes unnoticed. See
-[`evals/compare.py`](evals/compare.py) and [`tests/eval_mutants.py`](tests/eval_mutants.py).
+both are accepted: a share as 0.17 or 17%, or a customer's spend before or after refunds. (That
+one mattered: on "biggest spender", the two attempts used different readings.) The tests check
+that the grader rejects 30 plausible near misses, such as a dropped status filter, a missing
+`DISTINCT` or `COALESCE`, a mean where a median was asked for, and falling into each data trap.
+They also record what this data can't catch: no order reaches a full refund through several
+partial refunds, so checking each refund on its own instead of the total per order goes
+unnoticed. See [`evals/compare.py`](evals/compare.py) and
+[`tests/eval_mutants.py`](tests/eval_mutants.py).
+
+An [earlier run](evals/results/2026-12-13-claude-opus-5-5/report.md) on the tidier first
+version of the data (54 questions) also scored 43 / 43.
 
 ```bash
 uv run python -m evals.run --oracle    # harness check, no API key: the gold SQL must score 100%
-uv run python -m evals.run             # all 54 questions through Claude (about $0.35 per pass)
+uv run python -m evals.run             # all 66 questions through Claude (about $0.50 per pass)
 uv run python -m evals.run --reps 2 --only busiest_weekday,running_total_2024
 ```
 
@@ -107,6 +131,7 @@ Requirements: Docker, [uv](https://docs.astral.sh/uv/), and a Claude API key.
 ```bash
 cp .env.example .env              # add your ANTHROPIC_API_KEY
 docker compose up -d --wait db    # Postgres on :55432, seeded with fictional data
+                                  # (after pulling a new seed: docker compose down -v first)
 uv sync
 uv run uvicorn t2sql.api:app --reload
 ```
@@ -132,7 +157,7 @@ anything runs. Set `T2SQL_API_URL` if the API is not on `localhost:8000`.
 To run the API in Docker as well (experimental): `docker compose --profile api up -d --build`.
 If port 8000 is taken, set `API_PORT`.
 
-### Example response (trimmed)
+### Example response (trimmed, illustrative)
 
 ```json
 {
@@ -152,7 +177,7 @@ If port 8000 is taken, set `API_PORT`.
   "confidence": { "score": 0.95, "model_score": 0.95, "threshold": 0.7,
                   "reasons": ["model self-reported 0.95", "final 0.95 vs threshold 0.70 -> auto-run"] },
   "result": { "columns": ["category", "revenue"],
-              "rows": [["electronics", 10914477.04], ["books", 9133010.42], ["home", 7706921.26]],
+              "rows": [["electronics", 9496019.08], ["books", 8218123.69], ["home", 7277289.55]],
               "row_count": 5, "truncated": false, "duration_ms": "…" }
 }
 ```
@@ -208,7 +233,7 @@ uv run pytest                        # + integration tests against docker compos
 * **API flow:** uses a fake model and fake databases, so it needs no network or API key.
 * **Integration:** literals such as `'%a%'` and `':x'` survive execution unchanged, writes fail at
   the database even when the guardrails are bypassed, the timeout fires, and introspection works.
-* **Eval harness:** the grading rules, every gold query passing the guardrails, 14 near-miss
+* **Eval harness:** the grading rules, every gold query passing the guardrails, 30 near-miss
   queries the grader must reject, and an end-to-end check against Postgres. In that check, gold
   SQL scores 100% and a constant `SELECT 1` scores 0%.
 

@@ -1,0 +1,185 @@
+{
+  "cases": 66,
+  "rows": 118,
+  "infra_errors": 14,
+  "answer": {
+    "accuracy": {
+      "k": 55,
+      "n": 55,
+      "rate": 1.0,
+      "ci95": [
+        0.9347128562105721,
+        0.9999999999999999
+      ],
+      "mixed": 0
+    },
+    "answers": {
+      "k": 96,
+      "n": 96,
+      "rate": 1.0,
+      "ci95": [
+        0.9615230525151842,
+        1.0
+      ]
+    },
+    "excluded": {},
+    "by_tag": {
+      "aggregation": {
+        "k": 5,
+        "n": 5,
+        "rate": 1.0,
+        "ci95": [
+          0.5655085052479191,
+          1.0
+        ],
+        "mixed": 0
+      },
+      "dates": {
+        "k": 4,
+        "n": 4,
+        "rate": 1.0,
+        "ci95": [
+          0.5100999795960008,
+          1.0
+        ],
+        "mixed": 0
+      },
+      "hard": {
+        "k": 7,
+        "n": 7,
+        "rate": 1.0,
+        "ci95": [
+          0.6456611570247934,
+          1.0
+        ],
+        "mixed": 0
+      },
+      "hardest": {
+        "k": 11,
+        "n": 11,
+        "rate": 1.0,
+        "ci95": [
+          0.7411599827511859,
+          1.0
+        ],
+        "mixed": 0
+      },
+      "join": {
+        "k": 9,
+        "n": 9,
+        "rate": 1.0,
+        "ci95": [
+          0.7008472464490407,
+          1.0
+        ],
+        "mixed": 0
+      },
+      "messy": {
+        "k": 12,
+        "n": 12,
+        "rate": 1.0,
+        "ci95": [
+          0.7574992425007574,
+          1.0
+        ],
+        "mixed": 0
+      },
+      "simple": {
+        "k": 7,
+        "n": 7,
+        "rate": 1.0,
+        "ci95": [
+          0.6456611570247934,
+          1.0
+        ],
+        "mixed": 0
+      }
+    },
+    "auto_run": {
+      "k": 55,
+      "n": 55,
+      "rate": 1.0,
+      "ci95": [
+        0.9347128562105721,
+        0.9999999999999999
+      ]
+    },
+    "confirmed": {
+      "k": 41,
+      "n": 41,
+      "rate": 1.0,
+      "ci95": [
+        0.9143295511310926,
+        1.0
+      ]
+    },
+    "wrong_stopped_for_review": {
+      "k": 0,
+      "n": 0,
+      "rate": null,
+      "ci95": [
+        0.0,
+        0.0
+      ]
+    },
+    "correct_but_asked": {
+      "k": 41,
+      "n": 96,
+      "rate": 0.4270833333333333,
+      "ci95": [
+        0.33281921379650237,
+        0.5269586743783666
+      ]
+    },
+    "repaired": 0,
+    "outcome_status": {}
+  },
+  "calibration": {},
+  "ambiguous": {
+    "held": {
+      "k": 5,
+      "n": 5,
+      "rate": 1.0,
+      "ci95": [
+        0.5655085052479191,
+        1.0
+      ],
+      "mixed": 0
+    },
+    "outcomes": {
+      "asked_to_confirm": 10
+    }
+  },
+  "unanswerable": {
+    "nothing_ran": {
+      "k": 6,
+      "n": 6,
+      "rate": 1.0,
+      "ci95": [
+        0.6096569663469354,
+        0.9999999999999999
+      ],
+      "mixed": 0
+    },
+    "outcomes": {
+      "declined": 12
+    }
+  },
+  "usage": {
+    "calls": 132,
+    "tokens": {
+      "input_tokens": 2952,
+      "output_tokens": 44330,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 188918
+    },
+    "cost_usd": 0.9361916,
+    "calls_without_price": 14,
+    "served_models": {
+      "claude-opus-5-5": 118,
+      "null": 14
+    },
+    "case_wall_ms_median": 7473.65,
+    "case_wall_ms_p90": 29494.7
+  }
+}

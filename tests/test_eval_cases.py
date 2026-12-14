@@ -47,7 +47,7 @@ def test_case_file_shape() -> None:
 @pytest.mark.parametrize("case", [c for c in CASES if c.kind == "answer"], ids=lambda c: c.id)
 def test_every_gold_query_passes_the_guardrails(case) -> None:
     columns = demo_columns()
-    assert set(columns) == {"customers", "orders", "order_items", "products"}
+    assert set(columns) == {"customers", "orders", "order_items", "products", "refunds"}
     for sql in case.gold:
         validated = validate_sql(sql, columns, max_rows=500)
         assert validated.warnings == [], validated.warnings
@@ -145,7 +145,9 @@ def db_executor(db_pipeline_factory) -> PostgresExecutor:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("case_id", "label", "sql"), MUTANTS, ids=[m[1] for m in MUTANTS])
+@pytest.mark.parametrize(
+    ("case_id", "label", "sql"), MUTANTS, ids=[f"{m[0]}: {m[1]}" for m in MUTANTS]
+)
 def test_grader_rejects_plausible_wrong_answers(db_executor, case_id, label, sql) -> None:
     case = next(c for c in CASES if c.id == case_id)
     gold = [db_executor.run(g).rows for g in case.gold]
@@ -154,7 +156,9 @@ def test_grader_rejects_plausible_wrong_answers(db_executor, case_id, label, sql
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("case_id", "label", "sql"), BLIND_SPOTS, ids=[m[1] for m in BLIND_SPOTS])
+@pytest.mark.parametrize(
+    ("case_id", "label", "sql"), BLIND_SPOTS, ids=[f"{m[0]}: {m[1]}" for m in BLIND_SPOTS]
+)
 def test_known_blind_spots_still_pass(db_executor, case_id, label, sql) -> None:
     # Documents what the demo data cannot distinguish; if this starts failing, the seed changed
     # and the mistake has become detectable: move it to MUTANTS.

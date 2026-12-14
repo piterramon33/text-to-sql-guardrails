@@ -3,7 +3,8 @@
 # Where the gold came from: the questions and gold SQL were written with Claude (the same model
 # family this eval tests) before any pipeline run, then each query was checked by running it
 # against the seeded data (row counts, ties at top-N cut-offs). No gold was changed after seeing
-# a model's answer. Because the author and the system under test share a model family, agreement
+# a model's answer. When the demo data was made messy, the existing gold was revised for it and
+# the "messy" cases were added, all before any model run on the new data. Because the author and the system under test share a model family, agreement
 # on how to read a phrase ("first order", "within 30 days") is not independent evidence; a
 # human review of the gold is still worth doing.
 #
@@ -18,6 +19,11 @@
 #
 # Alternatives exist only where a question has more than one fair reading or output format
 # (e.g. a share as 0.17 or 17%). They are not there to rescue near misses.
+#
+# The data is deliberately messy (see the comments in db/schema.sql). Gold follows the documented
+# meaning: 'canceled' is the legacy spelling of 'cancelled', "revenue" is sum(quantity *
+# unit_price) before refunds, and a product "price" is its current list price. "Product" questions
+# accept both readings of whether discontinued products still count.
 
 # --- simple: one table ----------------------------------------------------------------------
 
@@ -40,28 +46,37 @@ id = "cancelled_orders"
 tags = ["simple"]
 kind = "answer"
 question = "How many orders have been cancelled?"
-gold = ["SELECT count(*) FROM orders WHERE status = 'cancelled'"]
+gold = ["SELECT count(*) FROM orders WHERE status IN ('cancelled', 'canceled')"]
 
 [[case]]
 id = "avg_product_price"
 tags = ["simple"]
 kind = "answer"
 question = "What is the average product price?"
-gold = ["SELECT avg(price) FROM products"]
+gold = [
+  "SELECT avg(price) FROM products",
+  "SELECT avg(price) FROM products WHERE discontinued_at IS NULL",
+]
 
 [[case]]
 id = "expensive_toys"
 tags = ["simple"]
 kind = "answer"
 question = "List the toys that cost more than $300, with their prices."
-gold = ["SELECT name, price FROM products WHERE category = 'toys' AND price > 300"]
+gold = [
+  "SELECT name, price FROM products WHERE category = 'toys' AND price > 300",
+  "SELECT name, price FROM products WHERE category = 'toys' AND price > 300 AND discontinued_at IS NULL",
+]
 
 [[case]]
 id = "most_expensive_product"
 tags = ["simple"]
 kind = "answer"
 question = "What is the most expensive product?"
-gold = ["SELECT name FROM products ORDER BY price DESC LIMIT 1"]
+gold = [
+  "SELECT name FROM products ORDER BY price DESC LIMIT 1",
+  "SELECT name FROM products WHERE discontinued_at IS NULL ORDER BY price DESC LIMIT 1",
+]
 
 [[case]]
 id = "signups_2024"
@@ -78,29 +93,35 @@ gold = [
 id = "customers_by_country"
 tags = ["aggregation"]
 kind = "answer"
-question = "How many customers are there in each country?"
-gold = ["SELECT country, count(*) FROM customers GROUP BY country"]
+question = "How many customers are there in each country? Skip customers whose country is unknown."
+gold = ["SELECT country, count(*) FROM customers WHERE country IS NOT NULL GROUP BY country"]
 
 [[case]]
 id = "orders_by_status"
 tags = ["aggregation"]
 kind = "answer"
 question = "How many orders are in each status?"
-gold = ["SELECT status, count(*) FROM orders GROUP BY status"]
+gold = [
+  "SELECT status, count(*) FROM orders GROUP BY status",
+  "SELECT CASE WHEN status = 'canceled' THEN 'cancelled' ELSE status END, count(*) FROM orders GROUP BY 1",
+]
 
 [[case]]
 id = "avg_price_by_category"
 tags = ["aggregation"]
 kind = "answer"
 question = "What is the average product price in each category?"
-gold = ["SELECT category, avg(price) FROM products GROUP BY category"]
+gold = [
+  "SELECT category, avg(price) FROM products GROUP BY category",
+  "SELECT category, avg(price) FROM products WHERE discontinued_at IS NULL GROUP BY category",
+]
 
 [[case]]
 id = "customers_with_cancellations"
 tags = ["aggregation"]
 kind = "answer"
 question = "How many customers have cancelled at least one order?"
-gold = ["SELECT count(DISTINCT customer_id) FROM orders WHERE status = 'cancelled'"]
+gold = ["SELECT count(DISTINCT customer_id) FROM orders WHERE status IN ('cancelled', 'canceled')"]
 
 [[case]]
 id = "multi_product_orders"
@@ -123,7 +144,7 @@ SELECT p.category, sum(oi.quantity * oi.unit_price)
 FROM order_items oi
 JOIN orders o ON o.id = oi.order_id
 JOIN products p ON p.id = oi.product_id
-WHERE o.status <> 'cancelled'
+WHERE o.status NOT IN ('cancelled', 'canceled')
 GROUP BY p.category
 ''']
 
@@ -164,7 +185,7 @@ SELECT p.category, sum(oi.quantity)
 FROM order_items oi
 JOIN orders o ON o.id = oi.order_id
 JOIN products p ON p.id = oi.product_id
-WHERE o.status <> 'cancelled'
+WHERE o.status NOT IN ('cancelled', 'canceled')
 GROUP BY p.category
 ''']
 
@@ -174,7 +195,10 @@ tags = ["join", "ranking"]
 kind = "answer"
 ordered = true
 question = "Which 5 customers spent the most on delivered orders, and how much did each spend?"
-gold = ['''
+# Names are not unique, so the gold groups by customer id; naming them by email is just as fair.
+# "Spent" may fairly be read before or after refunds, so both are accepted.
+gold = [
+  '''
 SELECT c.name, sum(oi.quantity * oi.unit_price) AS spent
 FROM order_items oi
 JOIN orders o ON o.id = oi.order_id
@@ -183,7 +207,50 @@ WHERE o.status = 'delivered'
 GROUP BY c.id, c.name
 ORDER BY spent DESC
 LIMIT 5
-''']
+''',
+  '''
+SELECT c.email, sum(oi.quantity * oi.unit_price) AS spent
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'delivered'
+GROUP BY c.id, c.email
+ORDER BY spent DESC
+LIMIT 5
+''',
+  '''
+WITH spend AS (
+  SELECT o.customer_id, sum(oi.quantity * oi.unit_price) AS gross
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered' GROUP BY o.customer_id
+), refunded AS (
+  SELECT o.customer_id, sum(r.amount) AS amount
+  FROM orders o JOIN refunds r ON r.order_id = o.id
+  WHERE o.status = 'delivered' GROUP BY o.customer_id
+)
+SELECT c.name, s.gross - coalesce(r.amount, 0) AS spent
+FROM spend s JOIN customers c ON c.id = s.customer_id
+LEFT JOIN refunded r ON r.customer_id = s.customer_id
+ORDER BY spent DESC
+LIMIT 5
+''',
+  '''
+WITH spend AS (
+  SELECT o.customer_id, sum(oi.quantity * oi.unit_price) AS gross
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered' GROUP BY o.customer_id
+), refunded AS (
+  SELECT o.customer_id, sum(r.amount) AS amount
+  FROM orders o JOIN refunds r ON r.order_id = o.id
+  WHERE o.status = 'delivered' GROUP BY o.customer_id
+)
+SELECT c.email, s.gross - coalesce(r.amount, 0) AS spent
+FROM spend s JOIN customers c ON c.id = s.customer_id
+LEFT JOIN refunded r ON r.customer_id = s.customer_id
+ORDER BY spent DESC
+LIMIT 5
+''',
+]
 
 [[case]]
 id = "top3_products_units"
@@ -235,7 +302,7 @@ FROM order_items oi
 JOIN orders o ON o.id = oi.order_id
 JOIN customers c ON c.id = o.customer_id
 JOIN products p ON p.id = oi.product_id
-WHERE c.country = 'BR' AND o.status <> 'cancelled'
+WHERE c.country = 'BR' AND o.status NOT IN ('cancelled', 'canceled')
 GROUP BY p.category
 ORDER BY sum(oi.quantity * oi.unit_price) DESC
 LIMIT 1
@@ -262,19 +329,19 @@ gold = [
   '''
 SELECT date_trunc('month', o.ordered_at)::date, sum(oi.quantity * oi.unit_price)
 FROM orders o JOIN order_items oi ON oi.order_id = o.id
-WHERE o.status <> 'cancelled' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+WHERE o.status NOT IN ('cancelled', 'canceled') AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
 GROUP BY 1
 ''',
   '''
 SELECT to_char(o.ordered_at, 'YYYY-MM'), sum(oi.quantity * oi.unit_price)
 FROM orders o JOIN order_items oi ON oi.order_id = o.id
-WHERE o.status <> 'cancelled' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+WHERE o.status NOT IN ('cancelled', 'canceled') AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
 GROUP BY 1
 ''',
   '''
 SELECT extract(month FROM o.ordered_at)::int, sum(oi.quantity * oi.unit_price)
 FROM orders o JOIN order_items oi ON oi.order_id = o.id
-WHERE o.status <> 'cancelled' AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
+WHERE o.status NOT IN ('cancelled', 'canceled') AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01'
 GROUP BY 1
 ''',
 ]
@@ -350,7 +417,7 @@ SELECT count(*) FROM (
   FROM orders o
   JOIN order_items oi ON oi.order_id = o.id
   JOIN products p ON p.id = oi.product_id
-  WHERE o.status <> 'cancelled'
+  WHERE o.status NOT IN ('cancelled', 'canceled')
   GROUP BY o.customer_id
   HAVING count(DISTINCT p.category) = 5
 ) t
@@ -369,7 +436,7 @@ SELECT p.category,
 FROM order_items oi
 JOIN orders o ON o.id = oi.order_id
 JOIN products p ON p.id = oi.product_id
-WHERE o.status <> 'cancelled'
+WHERE o.status NOT IN ('cancelled', 'canceled')
 GROUP BY p.category
 ''',
   '''
@@ -378,7 +445,7 @@ SELECT p.category,
 FROM order_items oi
 JOIN orders o ON o.id = oi.order_id
 JOIN products p ON p.id = oi.product_id
-WHERE o.status <> 'cancelled'
+WHERE o.status NOT IN ('cancelled', 'canceled')
 GROUP BY p.category
 ''',
 ]
@@ -396,7 +463,7 @@ SELECT category, name FROM (
   FROM order_items oi
   JOIN orders o ON o.id = oi.order_id
   JOIN products p ON p.id = oi.product_id
-  WHERE o.status <> 'cancelled'
+  WHERE o.status NOT IN ('cancelled', 'canceled')
   GROUP BY p.category, p.id, p.name
 ) t
 WHERE rnk = 1
@@ -415,16 +482,18 @@ gold = [
 id = "cancel_rate_by_country"
 tags = ["hard"]
 kind = "answer"
-question = "What share of orders were cancelled in each country?"
+question = "What share of orders were cancelled in each country? Skip customers whose country is unknown."
 gold = [
   '''
-SELECT c.country, 100.0 * avg((o.status = 'cancelled')::int)
+SELECT c.country, 100.0 * avg((o.status IN ('cancelled', 'canceled'))::int)
 FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE c.country IS NOT NULL
 GROUP BY c.country
 ''',
   '''
-SELECT c.country, avg((o.status = 'cancelled')::int)
+SELECT c.country, avg((o.status IN ('cancelled', 'canceled'))::int)
 FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE c.country IS NOT NULL
 GROUP BY c.country
 ''',
 ]
@@ -516,14 +585,14 @@ SELECT count(*) FROM (
   FROM orders
   ORDER BY customer_id, ordered_at
 ) firsts
-WHERE status = 'cancelled'
+WHERE status IN ('cancelled', 'canceled')
 ''']
 
 [[case]]
 id = "top_category_per_country"
 tags = ["hardest", "ranking"]
 kind = "answer"
-question = "For each country, which product category brought in the most revenue, excluding cancelled orders?"
+question = "For each country, which product category brought in the most revenue, excluding cancelled orders? Skip customers whose country is unknown."
 gold = ['''
 SELECT country, category FROM (
   SELECT c.country, p.category,
@@ -533,7 +602,7 @@ SELECT country, category FROM (
   JOIN orders o ON o.id = oi.order_id
   JOIN customers c ON c.id = o.customer_id
   JOIN products p ON p.id = oi.product_id
-  WHERE o.status <> 'cancelled'
+  WHERE o.status NOT IN ('cancelled', 'canceled') AND c.country IS NOT NULL
   GROUP BY c.country, p.category
 ) t
 WHERE rnk = 1
@@ -544,7 +613,10 @@ id = "second_most_expensive"
 tags = ["hardest", "ranking"]
 kind = "answer"
 question = "What is the second most expensive product?"
-gold = ["SELECT name FROM products ORDER BY price DESC LIMIT 1 OFFSET 1"]
+gold = [
+  "SELECT name FROM products ORDER BY price DESC LIMIT 1 OFFSET 1",
+  "SELECT name FROM products WHERE discontinued_at IS NULL ORDER BY price DESC LIMIT 1 OFFSET 1",
+]
 
 [[case]]
 id = "multi_category_orders"
@@ -631,16 +703,195 @@ tags = ["hardest"]
 kind = "answer"
 question = "How many customers have spent more on cancelled orders than on delivered orders?"
 # Customers with cancelled orders but no delivered ones count (their delivered spend is 0).
-gold = ['''
+# Delivered spend may fairly be read before or after refunds, so both are accepted.
+gold = [
+  '''
 SELECT count(*) FROM (
   SELECT o.customer_id,
-         coalesce(sum(oi.quantity * oi.unit_price) FILTER (WHERE o.status = 'cancelled'), 0) AS cancelled,
+         coalesce(sum(oi.quantity * oi.unit_price) FILTER (WHERE o.status IN ('cancelled', 'canceled')), 0) AS cancelled,
          coalesce(sum(oi.quantity * oi.unit_price) FILTER (WHERE o.status = 'delivered'), 0) AS delivered
   FROM orders o JOIN order_items oi ON oi.order_id = o.id
   GROUP BY o.customer_id
 ) t
 WHERE cancelled > delivered
-''']
+''',
+  '''
+SELECT count(*) FROM (
+  SELECT o.customer_id,
+         coalesce(sum(oi.quantity * oi.unit_price) FILTER (WHERE o.status IN ('cancelled', 'canceled')), 0) AS cancelled,
+         coalesce(sum(oi.quantity * oi.unit_price) FILTER (WHERE o.status = 'delivered'), 0) AS delivered
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  GROUP BY o.customer_id
+) t
+LEFT JOIN (
+  SELECT o.customer_id, sum(r.amount) AS refunded
+  FROM orders o JOIN refunds r ON r.order_id = o.id
+  WHERE o.status = 'delivered' GROUP BY o.customer_id
+) r USING (customer_id)
+WHERE cancelled > delivered - coalesce(refunded, 0)
+''',
+]
+
+# --- messy data: each case runs into one documented trap in db/schema.sql ---------------------
+# Written, with their gold, before any model saw the messy data.
+
+[[case]]
+id = "cancellations_2023"
+tags = ["messy", "dates"]
+kind = "answer"
+question = "How many orders placed in 2023 were cancelled?"
+# Trap: orders before July 2023 use the legacy spelling 'canceled'.
+gold = ["""
+SELECT count(*) FROM orders
+WHERE status IN ('cancelled', 'canceled')
+  AND ordered_at >= '2023-01-01' AND ordered_at < '2024-01-01'
+"""]
+
+[[case]]
+id = "orders_with_refunds"
+tags = ["messy"]
+kind = "answer"
+question = "How many orders have received at least one refund?"
+# Trap: an order can have several refunds, so count(*) on refunds over-counts.
+gold = ["SELECT count(DISTINCT order_id) FROM refunds"]
+
+[[case]]
+id = "total_refunded_2024"
+tags = ["messy", "dates"]
+kind = "answer"
+question = "How much money did we refund in 2024?"
+gold = [
+  "SELECT sum(amount) FROM refunds WHERE refunded_at >= '2024-01-01' AND refunded_at < '2025-01-01'",
+]
+
+[[case]]
+id = "refund_reason_counts"
+tags = ["messy", "aggregation"]
+kind = "answer"
+question = "How many refunds were issued for each reason?"
+gold = ["SELECT reason, count(*) FROM refunds GROUP BY reason"]
+
+[[case]]
+id = "full_refunds"
+tags = ["messy", "hardest"]
+kind = "answer"
+question = "How many orders were refunded in full?"
+# Trap: a full refund can be one refund or several partial ones adding up to the order total.
+gold = ["""
+SELECT count(*) FROM (
+  SELECT order_id, sum(amount) AS refunded FROM refunds GROUP BY order_id
+) r
+JOIN (
+  SELECT order_id, sum(quantity * unit_price) AS total FROM order_items GROUP BY order_id
+) t USING (order_id)
+WHERE r.refunded >= t.total
+"""]
+
+[[case]]
+id = "net_revenue_2024"
+tags = ["messy", "hardest", "dates"]
+kind = "answer"
+question = "What was the net revenue, after refunds, from orders placed in 2024, excluding cancelled orders?"
+# Trap: joining order_items and refunds in one query repeats each refund once per order line.
+gold = ["""
+SELECT
+  (SELECT sum(oi.quantity * oi.unit_price)
+   FROM orders o JOIN order_items oi ON oi.order_id = o.id
+   WHERE o.status NOT IN ('cancelled', 'canceled')
+     AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01')
+  -
+  (SELECT coalesce(sum(r.amount), 0)
+   FROM orders o JOIN refunds r ON r.order_id = o.id
+   WHERE o.status NOT IN ('cancelled', 'canceled')
+     AND o.ordered_at >= '2024-01-01' AND o.ordered_at < '2025-01-01')
+"""]
+
+[[case]]
+id = "catalogue_size"
+tags = ["messy", "simple"]
+kind = "answer"
+question = "How many products are currently for sale?"
+gold = ["SELECT count(*) FROM products WHERE discontinued_at IS NULL"]
+
+[[case]]
+id = "discontinued_revenue"
+tags = ["messy", "join"]
+kind = "answer"
+question = "How much revenue from delivered orders came from products that have since been discontinued?"
+gold = ["""
+SELECT sum(oi.quantity * oi.unit_price)
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN products p ON p.id = oi.product_id
+WHERE o.status = 'delivered' AND p.discontinued_at IS NOT NULL
+"""]
+
+[[case]]
+id = "unknown_country"
+tags = ["messy", "simple"]
+kind = "answer"
+question = "How many customers have no country on file?"
+gold = ["SELECT count(*) FROM customers WHERE country IS NULL"]
+
+[[case]]
+id = "avg_days_to_ship"
+tags = ["messy", "dates"]
+kind = "answer"
+question = "On average, how many days does it take for an order to ship after it is placed?"
+gold = [
+  "SELECT avg(extract(epoch FROM shipped_at - ordered_at) / 86400) FROM orders WHERE shipped_at IS NOT NULL",
+  "SELECT avg(shipped_at::date - ordered_at::date) FROM orders WHERE shipped_at IS NOT NULL",
+]
+
+[[case]]
+id = "biggest_spender"
+tags = ["messy", "ranking"]
+kind = "answer"
+question = "Which customer has spent the most on delivered orders? Give their email address."
+# Trap: names are shared, so grouping by name adds up different people.
+# "Spent" may fairly be read before or after refunds, so both are accepted.
+gold = [
+  """
+SELECT c.email
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'delivered'
+GROUP BY c.id, c.email
+ORDER BY sum(oi.quantity * oi.unit_price) DESC
+LIMIT 1
+""",
+  """
+WITH spend AS (
+  SELECT o.customer_id, sum(oi.quantity * oi.unit_price) AS gross
+  FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE o.status = 'delivered' GROUP BY o.customer_id
+), refunded AS (
+  SELECT o.customer_id, sum(r.amount) AS amount
+  FROM orders o JOIN refunds r ON r.order_id = o.id
+  WHERE o.status = 'delivered' GROUP BY o.customer_id
+)
+SELECT c.email
+FROM spend s JOIN customers c ON c.id = s.customer_id
+LEFT JOIN refunded r ON r.customer_id = s.customer_id
+ORDER BY s.gross - coalesce(r.amount, 0) DESC
+LIMIT 1
+""",
+]
+
+[[case]]
+id = "deluxe_monitor_revenue"
+tags = ["messy", "join"]
+kind = "answer"
+question = "How much revenue did the Deluxe monitor bring in, excluding cancelled orders?"
+# Trap: products.price is today's list price; customers paid order_items.unit_price.
+gold = ["""
+SELECT sum(oi.quantity * oi.unit_price)
+FROM order_items oi
+JOIN orders o ON o.id = oi.order_id
+JOIN products p ON p.id = oi.product_id
+WHERE p.name = 'Deluxe monitor' AND o.status NOT IN ('cancelled', 'canceled')
+"""]
 
 # --- ambiguous: no single right answer; the pipeline should ask before running ----------------
 

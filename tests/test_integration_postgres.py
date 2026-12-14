@@ -31,17 +31,18 @@ def executor() -> PostgresExecutor:
 
 def test_introspection_sees_demo_tables(executor) -> None:
     info = introspect(executor.engine)
-    assert info.tables == ["customers", "order_items", "orders", "products"]
+    assert info.tables == ["customers", "order_items", "orders", "products", "refunds"]
     assert "REFERENCES customers.id" in info.ddl
     assert "One of: pending, shipped, delivered, cancelled" in info.ddl
+    assert "legacy spelling" in info.ddl
 
 
 def test_literals_with_percent_colon_and_casts_survive(executor) -> None:
     rows = executor.run(
-        "SELECT name, created_at::date AS d, ':x' AS colon, '100%' AS pct "
-        "FROM customers WHERE name LIKE '%1%' ORDER BY id LIMIT 3"
+        "SELECT email, created_at::date AS d, ':x' AS colon, '100%' AS pct "
+        "FROM customers WHERE email LIKE '%1%' ORDER BY id LIMIT 3"
     )
-    assert rows.columns == ["name", "d", "colon", "pct"]
+    assert rows.columns == ["email", "d", "colon", "pct"]
     assert rows.rows[0][2:] == [":x", "100%"]
     assert all("1" in r[0] for r in rows.rows)
 

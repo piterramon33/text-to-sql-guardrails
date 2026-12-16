@@ -13,6 +13,8 @@ from collections import Counter, defaultdict
 # USD per million tokens. Cache writes are the 5-minute TTL rate (1.25x input).
 PRICES = {
     "claude-opus-5-5": {"input": 4.00, "output": 20.00, "cache_write": 5.00, "cache_read": 0.20},
+    # Rate card for prompts up to 100K tokens; this eval's prompts are about 2K.
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_write": 0.125, "cache_read": 0.01},
 }
 
 CONFIDENCE_BUCKETS = [(0.0, 0.5), (0.5, 0.7), (0.7, 0.85), (0.85, 1.01)]
@@ -235,7 +237,7 @@ def render_markdown(meta: dict, summary: dict, rows: list[dict]) -> str:
         "## Cost and time",
         "",
         f"- {u['calls']} Claude calls, **${u['cost_usd']:.2f}** total "
-        f"(${u['cost_usd'] / max(summary['rows'], 1):.3f} per question)"
+        f"(${u['cost_usd'] / max(summary['rows'], 1):.4f} per question)"
         + (
             f", {u['calls_without_price']} call(s) with no known price"
             if u["calls_without_price"]

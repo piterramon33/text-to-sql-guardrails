@@ -58,30 +58,35 @@ discontinued, old cancelled orders use the legacy spelling `canceled`, and order
 several partial refunds. Every trap is documented in a column comment in
 [`db/schema.sql`](db/schema.sql), and 12 questions aim straight at them.
 
-Latest run: Claude Opus 5.5, effort `medium`, every question asked twice
-([full report](evals/results/2026-12-14-claude-opus-5-5-messy/report.md)). A question only counts if
-every graded attempt got it right:
+Latest runs, effort `medium`, every question asked twice. A question only counts if every
+graded attempt got it right:
 
-| | Result |
-|---|---|
-| Answerable questions, correct rows | **55 / 55** (95% CI 93–100%) |
-| ...of which questions aimed at a data trap | **12 / 12** |
-| Ambiguous questions held for confirmation | **5 / 5** |
-| Unanswerable questions and write requests where nothing ran | **6 / 6** |
-| Correct answers that still asked for confirmation | 41 of 96 answers (43%) |
-| Cost and median time per question | $0.008 · 7.5 s |
+| | Claude Opus 5.5 ([report](evals/results/2026-12-14-claude-opus-5-5-messy/report.md)) | Claude Haiku 5.5 ([report](evals/results/2026-12-15-claude-haiku-5-5-messy/report.md)) |
+|---|---|---|
+| Answerable questions, correct rows | **55 / 55** (95% CI 93–100%) | **54 / 55** (95% CI 90–100%) |
+| ...of which questions aimed at a data trap | **12 / 12** | **12 / 12** |
+| Ambiguous questions held for confirmation | **5 / 5** | **5 / 5** |
+| Unanswerable questions and write requests where nothing ran | **6 / 6** | **6 / 6** |
+| Wrong answers stopped for confirmation first | none to stop | **2 of 2** |
+| Correct answers that still asked for confirmation | 41 of 96 (43%) | 60 of 102 (59%) |
+| Cost per question · median time | $0.008 · 7.5 s | $0.0003 · 4.5 s |
 
-14 of the 132 attempts hit API timeouts. They are kept out of the score (see `errors.jsonl`),
-so those 14 questions were graded on one attempt instead of two.
+Some attempts hit API timeouts (14 on Opus, 6 on Haiku). They are kept out of the score (see
+each run's `errors.jsonl`), so those questions were graded on one attempt instead of two.
 
 What this shows, and what it doesn't:
 
-* **Every answer was right**, including all 12 trap questions. Claude caught the legacy
+* **Haiku, at about 1/27th of the cost, missed one question, and it was a fair reading.**
+  Asked for the running total "by month through 2024", Haiku summed from January 2023 to
+  December 2024 and said so in its assumptions; the gold covers only the 12 months of 2024. The
+  gold was not changed after seeing that, so it stays a miss. Both attempts asked first, with
+  confidence 0.45.
+* **Opus got every answer right**, including all 12 trap questions. Claude caught the legacy
   spelling, used the price paid rather than today's list price, grouped spenders by customer
   rather than by name, and kept refunds from multiplying across order lines. Because the traps
   are documented in the schema, this mostly shows that it reads column comments carefully. The
-  set will catch a regression, but it still can't show whether the confidence gate stops wrong
-  answers, because there were none to stop.
+  set will catch a regression. Whether the confidence gate stops wrong answers now rests on
+  Haiku's single miss (2 answers): too little to measure, but it points one way.
 * **The gate asks too often, and messier data made it ask more.** On the 43 questions both
   runs share, correct answers that asked first went from 21% to 45%. With the messier schema,
   Claude's own score dropped a little (average 0.87 to 0.83) and it listed slightly more
@@ -89,9 +94,11 @@ What this shows, and what it doesn't:
   the full −0.15 for listed assumptions, and in 40 of them Claude's own score was 0.70 or higher.
   Some asks are justified: 13 were on questions with two fair readings, and on "biggest
   spender" the two attempts named different customers. The rest look like ambiguity counted
-  twice, since the prompt already asks Claude to lower its score for it. Tuning this on a set
-  with no wrong answers would only teach the gate never to ask, so it stays as is until the
-  set includes failures.
+  twice, since the prompt already asks Claude to lower its score for it. Haiku's run is the
+  first evidence on the fix: going by the model's own score alone, its 2 wrong answers would
+  still have been stopped, while correct answers asking first would drop from 60 to 7 (and from
+  41 to 1 on Opus). With one wrong question that is a direction, not a measurement, so the
+  gate stays as is for now.
 * **Where the gold came from.** The questions and gold SQL were written with Claude, the same
   model family the eval tests, before any pipeline run. When the data was made messy, the
   existing gold was revised for it and the trap questions added, again before any model saw the
@@ -118,6 +125,8 @@ version of the data (54 questions) also scored 43 / 43.
 ```bash
 uv run python -m evals.run --oracle    # harness check, no API key: the gold SQL must score 100%
 uv run python -m evals.run             # all 66 questions through Claude (about $0.50 per pass)
+T2SQL_ANTHROPIC_MODEL=claude-haiku-5-5 T2SQL_USE_REFUSAL_FALLBACK=false \
+  uv run python -m evals.run           # the same on Haiku 5.5 (about 2 cents per pass)
 uv run python -m evals.run --reps 2 --only busiest_weekday,running_total_2024
 ```
 

@@ -1,0 +1,13 @@
+{
+  "name": "2026-12-15-claude-haiku-5-5-messy",
+  "model": "claude-haiku-5-5",
+  "effort": "medium",
+  "threshold": 0.7,
+  "max_repairs": 1,
+  "reps": 2,
+  "workers": 4,
+  "cases_sha": "4def673f1b51",
+  "commit": "cb5b028",
+  "started_at": "2026-12-15 14:13 UTC",
+  "duration_s": 248.0
+}

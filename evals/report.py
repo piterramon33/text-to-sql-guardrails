@@ -54,8 +54,15 @@ def summarize(rows: list[dict], errors: list[dict]) -> dict:
     graded = [r for r in answer if r["outcome"] in ("correct", "wrong")]
     correct = [r for r in graded if r["outcome"] == "correct"]
     wrong = [r for r in graded if r["outcome"] == "wrong"]
-    gated = [r for r in graded if r["gated"]]
-    auto = [r for r in graded if not r["gated"]]
+    # Gate statistics only cover answers that reached the gate. An answer the guardrails
+    # rejected earlier (unparseable or unsafe SQL) never ran, so it neither "ran on its own"
+    # nor was "stopped for review"; it is counted separately.
+    reached = [r for r in graded if r.get("confidence")]
+    blocked = [r for r in graded if not r.get("confidence")]
+    gated = [r for r in reached if r["gated"]]
+    auto = [r for r in reached if not r["gated"]]
+    wrong_reached = [r for r in reached if r["outcome"] == "wrong"]
+    correct_reached = [r for r in reached if r["outcome"] == "correct"]
 
     by_tag: dict[str, list[dict]] = defaultdict(list)
     for r in graded:
@@ -105,8 +112,13 @@ def summarize(rows: list[dict], errors: list[dict]) -> dict:
             "by_tag": {t: _by_question(rs, is_correct) for t, rs in sorted(by_tag.items())},
             "auto_run": _rate(sum(r["outcome"] == "correct" for r in auto), len(auto)),
             "confirmed": _rate(sum(r["outcome"] == "correct" for r in gated), len(gated)),
-            "wrong_stopped_for_review": _rate(sum(r["gated"] for r in wrong), len(wrong)),
-            "correct_but_asked": _rate(sum(r["gated"] for r in correct), len(correct)),
+            "wrong_stopped_for_review": _rate(
+                sum(r["gated"] for r in wrong_reached), len(wrong_reached)
+            ),
+            "correct_but_asked": _rate(
+                sum(r["gated"] for r in correct_reached), len(correct_reached)
+            ),
+            "blocked_before_gate": dict(Counter(r["outcome"] for r in blocked)),
             "repaired": sum(1 for r in answer if (r.get("sandbox") or {}).get("repairs")),
             "outcome_status": dict(Counter(r["final_status"] for r in wrong)),
         },
@@ -187,9 +199,13 @@ def render_markdown(meta: dict, summary: dict, rows: list[dict]) -> str:
         "",
         "## The confidence gate",
         "",
-        "Counted per answer (each rep separately):",
+        "Counted per answer (each rep separately). The last four lines cover only answers that "
+        "reached the gate:",
         "",
         f"- Answers correct overall: {_count(a['answers'])}",
+        f"- Rejected by the guardrails before the gate, so nothing ran: "
+        f"{sum(a.get('blocked_before_gate', {}).values())} answer(s)"
+        + (f" {a['blocked_before_gate']}" if a.get("blocked_before_gate") else ""),
         f"- Ran on their own (confidence ≥ threshold): correct in {_count(a['auto_run'])}",
         f"- Asked first (confidence < threshold): correct in {_count(a['confirmed'])}",
         f"- Wrong answers that were stopped for review first: "

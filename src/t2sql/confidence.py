@@ -3,6 +3,12 @@
 A model's own number is a weak signal on its own, so every penalty below comes from something
 we observed (guardrail warnings, the sandbox run, the query plan) and is returned as a reason
 the user can read.
+
+Listed assumptions get a small penalty, half of what it used to be. The prompt already asks the
+model to lower its score for ambiguity, so the full penalty counted it twice and stopped about
+half of all correct answers. Dropping it entirely let a wrong answer the model scored exactly
+0.70 run unasked, so a smaller one stays. See evals/results/gate-tuning-plan.md and
+evals/gate_replay.py.
 """
 
 from __future__ import annotations
@@ -28,9 +34,9 @@ def score(signals: Signals, threshold: float) -> Confidence:
     reasons = [f"model self-reported {signals.model_score:.2f}"]
 
     if signals.assumptions:
-        penalty = min(0.05 * signals.assumptions, 0.15)
+        penalty = min(0.025 * signals.assumptions, 0.075)
         value -= penalty
-        reasons.append(f"-{penalty:.2f}: {signals.assumptions} assumption(s) about the question")
+        reasons.append(f"-{penalty:.3f}: {signals.assumptions} assumption(s) about the question")
     if signals.guardrail_warnings:
         value -= 0.25
         reasons.append("-0.25: not every column could be matched to the schema")

@@ -14,9 +14,10 @@ A question counts only if every rep got it right; intervals are over questions, 
 
 ## The confidence gate
 
-Counted per answer (each rep separately):
+Counted per answer (each rep separately). The last four lines cover only answers that reached the gate:
 
 - Answers correct overall: 96 / 96 answers (100%)
+- Rejected by the guardrails before the gate, so nothing ran: 0 answer(s)
 - Ran on their own (confidence ≥ threshold): correct in 55 / 55 answers (100%)
 - Asked first (confidence < threshold): correct in 41 / 41 answers (100%)
 - Wrong answers that were stopped for review first: none
@@ -49,7 +50,7 @@ Not measurable from this run: there were no wrong answers, so there is nothing f
 
 ## Cost and time
 
-- 132 Claude calls, **$0.94** total ($0.008 per question), 14 call(s) with no known price
+- 132 Claude calls, **$0.94** total ($0.0079 per question), 14 call(s) with no known price
 - Tokens: {'input_tokens': 2952, 'output_tokens': 44330, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 188918}
 - Served by: {'claude-opus-5-5': 118, None: 14}
 - Per question, end to end: median 7.5 s, p90 29.5 s

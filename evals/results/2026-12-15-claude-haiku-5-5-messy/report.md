@@ -14,9 +14,10 @@ A question counts only if every rep got it right; intervals are over questions, 
 
 ## The confidence gate
 
-Counted per answer (each rep separately):
+Counted per answer (each rep separately). The last four lines cover only answers that reached the gate:
 
 - Answers correct overall: 102 / 104 answers (98%)
+- Rejected by the guardrails before the gate, so nothing ran: 0 answer(s)
 - Ran on their own (confidence ≥ threshold): correct in 42 / 42 answers (100%)
 - Asked first (confidence < threshold): correct in 60 / 62 answers (97%)
 - Wrong answers that were stopped for review first: 2 / 2 answers (100%)

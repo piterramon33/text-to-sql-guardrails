@@ -1,0 +1,13 @@
+{
+  "name": "2026-12-16-claude-haiku-5-5-new-gate",
+  "model": "claude-haiku-5-5",
+  "effort": "medium",
+  "threshold": 0.7,
+  "max_repairs": 1,
+  "reps": 2,
+  "workers": 4,
+  "cases_sha": "4def673f1b51",
+  "commit": "f4429f8",
+  "started_at": "2026-12-16 14:08 UTC",
+  "duration_s": 118.2
+}

@@ -11,8 +11,7 @@ alongside the results so you can check it.
 <sub>Recorded from a live run (Claude Opus 5.5 and the demo Postgres) with
 [`scripts/make_demo_gif.py`](scripts/make_demo_gif.py). Each scene shows a real API response.
 The last scene sends SQL straight to the guardrails, because Claude is instructed not to write
-data-changing queries. See the plain-text transcript in [`docs/demo.txt`](docs/demo.txt).
-It was recorded before the demo data was made messy, so the numbers differ from today's data.</sub>
+data-changing queries. See the plain-text transcript in [`docs/demo.txt`](docs/demo.txt).</sub>
 
 ```
 question ──► 01 Claude ──► 02 sqlglot ──► 03 sandbox ──► 04 confidence ──► 05 target DB

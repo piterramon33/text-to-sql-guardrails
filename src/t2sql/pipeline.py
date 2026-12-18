@@ -8,9 +8,10 @@ import logging
 from t2sql.confidence import Signals, score
 from t2sql.config import Settings
 from t2sql.executor import Executor, QueryError
-from t2sql.guardrails import GuardrailViolation, ValidatedSQL, validate_sql
+from t2sql.guardrails import REPAIRABLE_VIOLATIONS, GuardrailViolation, ValidatedSQL, validate_sql
 from t2sql.llm import GenerationError, SQLGenerator
 from t2sql.models import (
+    Generation,
     GuardrailReport,
     QueryResponse,
     QueryResult,
@@ -96,24 +97,40 @@ class Pipeline:
 
         sandbox = SandboxReport(database=self.sandbox.name)
         while True:
+            # Each round describes only the latest attempt; nothing carries over from a repair.
             resp.generated_sql = gen.sql
             resp.explanation = gen.explanation
             resp.assumptions = gen.assumptions
+            resp.guardrails, resp.executed_sql, resp.message = None, None, None
             if gen.sql is None:
                 resp.status = Status.UNANSWERABLE
                 resp.message = gen.unanswerable_reason or "The schema cannot answer this question."
                 return resp
 
-            # 02 parse with sqlglot, block anything that is not a plain read
+            # 02 parse with sqlglot, block anything that is not a plain read. SQL that doesn't
+            # parse gets the shared repair round-trip; every other violation is final.
             try:
                 validated = self._validate(gen.sql)
             except GuardrailViolation as e:
-                resp.status, resp.guardrails, resp.message = Status.REJECTED, e.report(), e.message
-                return resp
+                if e.code not in REPAIRABLE_VIOLATIONS or not self._can_repair(sandbox):
+                    resp.status, resp.guardrails, resp.message = (
+                        Status.REJECTED,
+                        e.report(),
+                        e.message,
+                    )
+                    if sandbox.repairs:
+                        resp.sandbox = sandbox
+                    return resp
+                try:
+                    gen = self._repair(question, sandbox, gen.sql, f"the SQL parser: {e.message}")
+                except GenerationError as ge:
+                    resp.status, resp.sandbox, resp.message = Status.ERROR, sandbox, str(ge)
+                    return resp
+                continue
             resp.guardrails = validated.report()
             resp.executed_sql = validated.sql
 
-            # 03 read-only dry run on the sandbox; one repair round-trip on DB errors
+            # 03 read-only dry run on the sandbox; the same repair round-trip on DB errors
             try:
                 rows = self.sandbox.run(validated.sql)
                 sandbox.ran, sandbox.error = True, None
@@ -121,14 +138,13 @@ class Pipeline:
                 break
             except QueryError as e:
                 sandbox.ran, sandbox.error = True, str(e)
-                if sandbox.repairs >= self.settings.max_repairs:
+                if not self._can_repair(sandbox):
                     resp.status, resp.sandbox = Status.ERROR, sandbox
                     resp.message = f"Query failed in the sandbox: {e}"
                     return resp
-                sandbox.repairs += 1
                 try:
-                    gen = self.generator.generate(
-                        question, self.schema.ddl, feedback=f"SQL:\n{validated.sql}\nError: {e}"
+                    gen = self._repair(
+                        question, sandbox, validated.sql, f"the sandbox database: {e}"
                     )
                 except GenerationError as ge:
                     resp.status, resp.sandbox, resp.message = Status.ERROR, sandbox, str(ge)
@@ -180,6 +196,17 @@ class Pipeline:
         # 05 run on the target and return results with the SQL for audit
         self._execute_target(resp, validated)
         return resp
+
+    def _can_repair(self, sandbox: SandboxReport) -> bool:
+        return sandbox.repairs < self.settings.max_repairs
+
+    def _repair(self, question: str, sandbox: SandboxReport, sql: str, error: str) -> Generation:
+        """Ask the model to fix its query. Parser and sandbox errors share one repair budget."""
+        sandbox.repairs += 1
+        sandbox.repaired_errors.append(f"Error from {error}")
+        return self.generator.generate(
+            question, self.schema.ddl, feedback=f"SQL:\n{sql}\nError from {error}"
+        )
 
     def _validate(self, sql: str) -> ValidatedSQL:
         return validate_sql(

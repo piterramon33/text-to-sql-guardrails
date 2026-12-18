@@ -43,7 +43,9 @@ def score(signals: Signals, threshold: float) -> Confidence:
     if signals.repairs:
         penalty = 0.15 * signals.repairs
         value -= penalty
-        reasons.append(f"-{penalty:.2f}: first query failed in the sandbox and was repaired")
+        reasons.append(
+            f"-{penalty:.2f}: first query failed (SQL parser or sandbox) and was repaired"
+        )
     if signals.sandbox_rows == 0:
         value -= 0.10
         reasons.append("-0.10: query returned no rows on the sandbox data")

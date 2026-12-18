@@ -50,6 +50,10 @@ class SandboxReport(BaseModel):
     duration_ms: float | None = None
     error: str | None = None
     repairs: int = 0
+    repaired_errors: list[str] = Field(
+        default_factory=list,
+        description="Each error the model was asked to fix (SQL parser or sandbox), in order.",
+    )
     target_plan_rows: float | None = Field(None, description="EXPLAIN estimate on the target.")
     target_plan_cost: float | None = Field(None, description="EXPLAIN total cost on the target.")
 

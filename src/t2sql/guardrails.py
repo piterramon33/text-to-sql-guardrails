@@ -11,6 +11,7 @@ checks are one layer of several, not the only one.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -78,6 +79,13 @@ DENIED_FUNCTIONS = frozenset(
 )
 DENIED_FUNCTION_PREFIXES = ("pg_", "lo_", "dblink")
 
+# Violations the model may get one more try at. Only SQL that doesn't parse at all (a typo, a
+# reserved word used as an alias) qualifies. Everything else is a policy decision: a write, an
+# unknown table or a second statement is final, so the model can't retry its way past a check.
+REPAIRABLE_VIOLATIONS = frozenset({"parse_error"})
+
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")  # sqlglot underlines the error position this way
+
 _log = logging.getLogger(__name__)
 
 
@@ -144,7 +152,8 @@ def _parse_single(sql: str) -> exp.Expression:
     try:
         statements = [s for s in sqlglot.parse(sql, read=DIALECT) if s is not None]
     except ParseError as e:
-        raise GuardrailViolation("parse_error", f"SQL could not be parsed: {e}") from e
+        detail = _ANSI_ESCAPE.sub("", str(e))
+        raise GuardrailViolation("parse_error", f"SQL could not be parsed: {detail}") from e
     if len(statements) != 1:
         raise GuardrailViolation(
             "multiple_statements", f"Expected exactly one statement, got {len(statements)}."

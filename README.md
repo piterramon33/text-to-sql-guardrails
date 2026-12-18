@@ -26,8 +26,8 @@ question ──► 01 Claude ──► 02 sqlglot ──► 03 sandbox ──►
 | # | Step | Where | What it does |
 |---|------|-------|--------------|
 | 01 | **Schema + question to the model** | [`llm.py`](src/t2sql/llm.py), [`schema.py`](src/t2sql/schema.py) | The schema is introspected with SQLAlchemy, including column comments (e.g. which values `status` can take), and rendered in a stable order. Claude answers through **structured outputs** with `sql`, `confidence`, `explanation`, `assumptions`, and `unanswerable_reason`. When the schema can't answer the question, the model returns `sql: null` instead of inventing a query. |
-| 02 | **Parse with sqlglot, block anything destructive** | [`guardrails.py`](src/t2sql/guardrails.py) | Exactly one statement. The root must be `SELECT`/`UNION`/... The **whole tree** is walked, so `WITH x AS (DELETE … RETURNING *) SELECT …` is caught, as are `SELECT INTO`, `FOR UPDATE`, `pg_sleep`, `pg_read_file`, `dblink`, `set_config`, `query_to_xml`, and similar. Tables must be in the allowed schema (no `pg_catalog`, no `information_schema`). A `LIMIT` is added or capped. The SQL is **re-rendered from the AST**, and that version is what runs. |
-| 03 | **Read-only run on a sandbox first** | [`executor.py`](src/t2sql/executor.py), [`db/init`](db/init/10_setup.sh) | The query runs on `shop_sandbox`, a small copy with the same schema. It runs as a SELECT-only role, inside `SET TRANSACTION READ ONLY` with a `statement_timeout`, a capped fetch, and an unconditional rollback. If the database rejects it (e.g. unknown column), the error goes back to Claude for **one repair**. `EXPLAIN` on the real database then rejects plans that are too expensive. |
+| 02 | **Parse with sqlglot, block anything destructive** | [`guardrails.py`](src/t2sql/guardrails.py) | Exactly one statement. The root must be `SELECT`/`UNION`/... The **whole tree** is walked, so `WITH x AS (DELETE … RETURNING *) SELECT …` is caught, as are `SELECT INTO`, `FOR UPDATE`, `pg_sleep`, `pg_read_file`, `dblink`, `set_config`, `query_to_xml`, and similar. Tables must be in the allowed schema (no `pg_catalog`, no `information_schema`). A `LIMIT` is added or capped. The SQL is **re-rendered from the AST**, and that version is what runs. SQL that doesn't parse at all (a typo, a reserved word used as an alias) goes back to Claude with the parser's error for **one repair**. Every other violation is final: a write, an unknown table or a second statement never gets a retry, so the model can't try its way past a check. |
+| 03 | **Read-only run on a sandbox first** | [`executor.py`](src/t2sql/executor.py), [`db/init`](db/init/10_setup.sh) | The query runs on `shop_sandbox`, a small copy with the same schema. It runs as a SELECT-only role, inside `SET TRANSACTION READ ONLY` with a `statement_timeout`, a capped fetch, and an unconditional rollback. If the database rejects it (e.g. unknown column), the error goes back to Claude for **one repair**. Parser and sandbox errors share that single repair, and each one is listed in the response under `sandbox.repaired_errors`. `EXPLAIN` on the real database then rejects plans that are too expensive. |
 | 04 | **Confidence score, confirm when low** | [`confidence.py`](src/t2sql/confidence.py), [`store.py`](src/t2sql/store.py) | The model's self-reported score is adjusted by signals we can observe: assumptions made, columns that didn't resolve, a repair round, zero rows on the sandbox, and a large plan. Every adjustment is returned as a readable reason. Below the threshold, the API returns `needs_confirmation` with a single-use token. Confirming runs the **server-stored** SQL, so the confirm endpoint can never run arbitrary SQL. |
 | 05 | **Results plus the SQL** | [`pipeline.py`](src/t2sql/pipeline.py), [`api.py`](src/t2sql/api.py) | Each response includes `generated_sql` (what the model wrote), `executed_sql` (what actually ran), the guardrail checks, the sandbox report, the confidence breakdown, and the rows. Each request is also written as one JSON line to the `t2sql.audit` log. |
 
@@ -73,6 +73,15 @@ graded attempt got it right:
 Some attempts hit API timeouts (14 on Opus, 6 on Haiku). They are kept out of the score (see
 each run's `errors.jsonl`), so those questions were graded on one attempt instead of two. Both
 runs used the original confirmation gate; [the gate has since been retuned](#tuning-the-gate).
+
+All published runs also predate the parse-error repair. In a later Haiku run, one answer to
+`top_country_revenue` used the reserved word `or` as a table alias, so it didn't parse and
+nothing ran. The pipeline now sends SQL that doesn't parse back to Claude once. In a seeded
+check, the pipeline was handed that exact broken query 5 times and real Haiku 5.5 was asked to
+repair it from the parser's error. All 5 times it renamed the alias and changed nothing else,
+and each repaired query still stopped for confirmation (confidence 0.48–0.58). The check used
+stand-in databases, so it shows the repair parses and passes the guardrails, not that it
+returns the right rows. It is not an eval result, and the published runs were not repeated.
 
 What this shows, and what it doesn't:
 
@@ -250,7 +259,7 @@ All settings are environment variables with the `T2SQL_` prefix (see [`.env.exam
 | `T2SQL_MAX_ROWS` | `500` | Rows returned, and the `LIMIT` cap |
 | `T2SQL_STATEMENT_TIMEOUT_MS` | `5000` | Per-query timeout |
 | `T2SQL_MAX_PLAN_COST` | `5e6` | `EXPLAIN` cost ceiling on the target |
-| `T2SQL_MAX_REPAIRS` | `1` | Fix-up round trips after a sandbox error |
+| `T2SQL_MAX_REPAIRS` | `1` | Fix-up round trips after SQL that doesn't parse or fails on the sandbox (one shared budget) |
 
 ## Tests
 

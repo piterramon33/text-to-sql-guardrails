@@ -1,5 +1,6 @@
 """End-to-end API flow with a fake model and fake databases (no network, no Postgres)."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from t2sql.api import create_app
@@ -101,6 +102,103 @@ def test_gives_up_after_max_repairs(make_pipeline) -> None:
         body = c.post("/query", json={"question": "customer names?"}).json()
     assert body["status"] == "error"
     assert body["sandbox"]["error"] == "boom"
+
+
+def test_parse_error_triggers_one_repair(make_pipeline) -> None:
+    # `or` is a reserved word, so it can't be a table alias (Haiku wrote this in an eval run).
+    broken = "SELECT c.name FROM customers AS c JOIN orders AS or ON or.customer_id = c.id"
+    fixed = "SELECT c.name FROM customers AS c JOIN orders AS o ON o.customer_id = c.id"
+    generator = FakeGenerator(gen(broken), gen(fixed, 0.95))
+    sandbox = FakeExecutor("sandbox")
+    with client_for(make_pipeline(generator, sandbox=sandbox)) as c:
+        body = c.post("/query", json={"question": "customers with orders"}).json()
+
+    assert "Error from the SQL parser" in generator.feedback[1]
+    assert broken in generator.feedback[1]
+    assert "\x1b[" not in generator.feedback[1]  # no terminal colour codes sent to the model
+    assert sandbox.ran == [body["executed_sql"]]  # only the fixed query reached the sandbox
+    assert body["sandbox"]["repairs"] == 1
+    assert body["sandbox"]["repaired_errors"][0].startswith("Error from the SQL parser")
+    assert body["generated_sql"] == fixed
+    assert body["confidence"]["score"] == pytest.approx(0.80)  # 0.95 - 0.15 repair penalty
+    assert body["status"] == "executed"
+    assert "message" not in body  # the first round's rejection doesn't leak into the answer
+    assert body["guardrails"]["passed"] is True
+
+
+def test_rejection_after_sandbox_repair_reports_no_stale_sql(make_pipeline) -> None:
+    sandbox = FakeExecutor(
+        "sandbox",
+        fail_when=lambda sql: 'column "nickname" does not exist' if "nickname" in sql else None,
+    )
+    generator = FakeGenerator(gen("SELECT nickname FROM customers"), gen("SELECT * FROM payroll"))
+    with client_for(make_pipeline(generator, sandbox=sandbox)) as c:
+        body = c.post("/query", json={"question": "customer names"}).json()
+
+    assert body["status"] == "rejected"
+    assert body["guardrails"]["violation_code"] == "unknown_table"
+    assert "executed_sql" not in body  # not the first round's SQL, which never ran either
+
+
+def test_parse_error_gives_up_after_one_repair(make_pipeline) -> None:
+    generator = FakeGenerator(gen("SELEC name FROM customers"), gen("SELECT FROM WHERE"))
+    sandbox = FakeExecutor("sandbox")
+    with client_for(make_pipeline(generator, sandbox=sandbox)) as c:
+        body = c.post("/query", json={"question": "customer names"}).json()
+
+    assert len(generator.feedback) == 2
+    assert body["status"] == "rejected"
+    assert body["guardrails"]["violation_code"] == "parse_error"
+    assert body["sandbox"]["repairs"] == 1
+    assert sandbox.ran == []
+
+
+def test_parse_and_sandbox_errors_share_one_repair_budget(make_pipeline) -> None:
+    sandbox = FakeExecutor(
+        "sandbox",
+        fail_when=lambda sql: 'column "nickname" does not exist' if "nickname" in sql else None,
+    )
+    generator = FakeGenerator(
+        gen("SELEC name FROM customers"), gen("SELECT nickname FROM customers")
+    )
+    with client_for(make_pipeline(generator, sandbox=sandbox)) as c:
+        body = c.post("/query", json={"question": "customer names"}).json()
+
+    assert len(generator.feedback) == 2  # no third call: the parse repair used the budget
+    assert body["status"] == "error"
+    assert body["sandbox"]["repairs"] == 1
+
+
+@pytest.mark.parametrize(
+    ("sql", "code"),
+    [
+        ("DELETE FROM orders", "not_a_select"),
+        (
+            "WITH gone AS (DELETE FROM orders RETURNING id) SELECT count(*) FROM gone",
+            "forbidden_operation",
+        ),
+        ("SELECT * FROM payroll", "unknown_table"),
+        ("SELECT 1; SELECT 2", "multiple_statements"),
+        ("SELECT pg_sleep(10)", "forbidden_function"),
+    ],
+)
+def test_safety_blocks_never_get_a_repair(make_pipeline, sql, code) -> None:
+    generator = FakeGenerator(gen(sql), gen("SELECT name FROM customers"))
+    sandbox = FakeExecutor("sandbox")
+    with client_for(make_pipeline(generator, sandbox=sandbox)) as c:
+        body = c.post("/query", json={"question": "anything"}).json()
+
+    assert body["status"] == "rejected"
+    assert body["guardrails"]["violation_code"] == code
+    assert generator.feedback == [None]  # the model was asked once, never to try again
+    assert sandbox.ran == []
+
+
+def test_only_parse_errors_are_repairable() -> None:
+    # Adding a code here lets the model retry past that check: keep this list deliberate.
+    from t2sql.guardrails import REPAIRABLE_VIOLATIONS
+
+    assert frozenset({"parse_error"}) == REPAIRABLE_VIOLATIONS
 
 
 def test_expensive_plan_is_rejected(make_pipeline, settings) -> None:

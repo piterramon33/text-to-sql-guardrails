@@ -46,7 +46,8 @@ class GenerationError(Exception):
 
 class SQLGenerator(Protocol):
     def generate(self, question: str, schema_ddl: str, feedback: str | None = None) -> Generation:
-        """Return SQL for the question. ``feedback`` carries a previous attempt's DB error."""
+        """Return SQL for the question. ``feedback`` carries a previous attempt's parser or DB
+        error."""
         ...
 
 
@@ -81,8 +82,8 @@ class ClaudeSQLGenerator:
         content = f"Question: {question}"
         if feedback:
             content += (
-                "\n\nYour previous attempt failed when run against a sandbox copy of the "
-                f"database:\n{feedback}\nReturn a corrected query."
+                "\n\nYour previous attempt failed. It was either rejected by the SQL parser or "
+                f"failed on a sandbox copy of the database:\n{feedback}\nReturn a corrected query."
             )
 
         kwargs: dict = {

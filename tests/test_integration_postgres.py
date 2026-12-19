@@ -9,6 +9,7 @@ from sqlalchemy.exc import OperationalError
 from t2sql.executor import PostgresExecutor, QueryError
 from t2sql.guardrails import validate_sql
 from t2sql.schema import introspect
+from tests.conftest import database_unreachable
 
 URL = os.getenv(
     "T2SQL_TEST_DATABASE_URL",
@@ -25,7 +26,7 @@ def executor() -> PostgresExecutor:
         with engine.connect():
             pass
     except OperationalError:
-        pytest.skip("Postgres not reachable; run `docker compose up -d db`")
+        database_unreachable("Postgres")
     return PostgresExecutor(engine, name="sandbox", max_rows=50, timeout_ms=1_000)
 
 

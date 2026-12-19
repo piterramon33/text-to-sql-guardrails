@@ -5,6 +5,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_only}
       READER_PASSWORD: ${READER_PASSWORD:-reader_dev_only}
+      APP_PASSWORD: ${APP_PASSWORD:-app_dev_only}
       SQL_DIR: /sql
     ports:
       - "${DB_PORT:-55432}:5432"
@@ -12,6 +13,7 @@ services:
       - ./db/init:/docker-entrypoint-initdb.d:ro
       - ./db/schema.sql:/sql/schema.sql:ro
       - ./db/seed.sql:/sql/seed.sql:ro
+      - ./db/app.sql:/sql/app.sql:ro
     healthcheck:
       # Healthy only once init has finished and the sandbox DB is queryable.
       test: ["CMD-SHELL", "psql -U postgres -d shop_sandbox -tAc 'SELECT 1 FROM orders LIMIT 1' | grep -q 1"]
@@ -28,6 +30,7 @@ services:
     environment:
       T2SQL_DATABASE_URL: postgresql+psycopg://t2sql_reader:${READER_PASSWORD:-reader_dev_only}@db:5432/shop
       T2SQL_SANDBOX_DATABASE_URL: postgresql+psycopg://t2sql_reader:${READER_PASSWORD:-reader_dev_only}@db:5432/shop_sandbox
+      T2SQL_CONFIRMATION_STORE_URL: postgresql+psycopg://t2sql_app:${APP_PASSWORD:-app_dev_only}@db:5432/t2sql_app
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "${API_PORT:-8000}:8000"

@@ -17,6 +17,7 @@ from t2sql.guardrails import validate_sql
 from t2sql.models import Confidence, QueryResponse, QueryResult, Status
 from t2sql.pipeline import Pipeline
 from t2sql.schema import introspect
+from tests.conftest import database_unreachable
 from tests.eval_mutants import BLIND_SPOTS, MUTANTS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,7 +106,7 @@ def db_pipeline_factory():
         with engine.connect():
             pass
     except OperationalError:
-        pytest.skip("Postgres not reachable; run `docker compose up -d db`")
+        database_unreachable("Postgres")
     executor = PostgresExecutor(engine, name="target", max_rows=500, timeout_ms=10_000)
     schema = introspect(engine)
 

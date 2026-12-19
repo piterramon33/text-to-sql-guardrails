@@ -19,7 +19,7 @@ from t2sql.models import (
     Status,
 )
 from t2sql.schema import SchemaInfo
-from t2sql.store import PendingQuery, PendingStore
+from t2sql.store import ConfirmationStore, PendingQuery, PendingStore, StoreError
 
 audit_log = logging.getLogger("t2sql.audit")
 
@@ -33,7 +33,7 @@ class Pipeline:
         sandbox: Executor,
         target: Executor,
         settings: Settings,
-        store: PendingStore | None = None,
+        store: ConfirmationStore | None = None,
     ) -> None:
         self.generator = generator
         self.schema = schema
@@ -57,6 +57,7 @@ class Pipeline:
             return e.report()
 
     def confirm(self, token: str) -> QueryResponse | None:
+        """Run a stored query once. Raises StoreError if the store is unreachable; nothing runs."""
         pending = self.store.pop(token)
         if pending is None:
             return None
@@ -70,7 +71,8 @@ class Pipeline:
             confidence=pending.confidence,
             message="Ran after user confirmation.",
         )
-        # Re-check the stored SQL anyway: the store is trusted, but checks are cheap.
+        # Re-check the stored SQL: the store may be a shared table, so a row that was changed
+        # behind our back still has to pass the guardrails before it runs.
         try:
             validated = self._validate(pending.validated.sql)
         except GuardrailViolation as e:
@@ -187,7 +189,13 @@ class Pipeline:
         )
         if resp.confidence.score < self.settings.confidence_threshold:
             pending = PendingQuery(question, gen, validated, sandbox, resp.confidence)
-            resp.confirmation_token = self.store.put(pending)
+            try:
+                resp.confirmation_token = self.store.put(pending)
+            except StoreError as e:
+                # Fail closed: a query that can't be held for confirmation is not run either.
+                resp.status = Status.ERROR
+                resp.message = f"{e} The query needs confirmation, so it was not run."
+                return resp
             resp.confirmation_expires_at = pending.expires_at
             resp.status = Status.NEEDS_CONFIRMATION
             resp.message = "Low confidence: review the SQL and assumptions, then confirm to run."

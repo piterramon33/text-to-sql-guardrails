@@ -28,7 +28,7 @@ question ──► 01 Claude ──► 02 sqlglot ──► 03 sandbox ──►
 | 01 | **Schema + question to the model** | [`llm.py`](src/t2sql/llm.py), [`schema.py`](src/t2sql/schema.py) | The schema is introspected with SQLAlchemy, including column comments (e.g. which values `status` can take), and rendered in a stable order. Claude answers through **structured outputs** with `sql`, `confidence`, `explanation`, `assumptions`, and `unanswerable_reason`. When the schema can't answer the question, the model returns `sql: null` instead of inventing a query. |
 | 02 | **Parse with sqlglot, block anything destructive** | [`guardrails.py`](src/t2sql/guardrails.py) | Exactly one statement. The root must be `SELECT`/`UNION`/... The **whole tree** is walked, so `WITH x AS (DELETE … RETURNING *) SELECT …` is caught, as are `SELECT INTO`, `FOR UPDATE`, `pg_sleep`, `pg_read_file`, `dblink`, `set_config`, `query_to_xml`, and similar. Tables must be in the allowed schema (no `pg_catalog`, no `information_schema`). A `LIMIT` is added or capped. The SQL is **re-rendered from the AST**, and that version is what runs. SQL that doesn't parse at all (a typo, a reserved word used as an alias) goes back to Claude with the parser's error for **one repair**. Every other violation is final: a write, an unknown table or a second statement never gets a retry, so the model can't try its way past a check. |
 | 03 | **Read-only run on a sandbox first** | [`executor.py`](src/t2sql/executor.py), [`db/init`](db/init/10_setup.sh) | The query runs on `shop_sandbox`, a small copy with the same schema. It runs as a SELECT-only role, inside `SET TRANSACTION READ ONLY` with a `statement_timeout`, a capped fetch, and an unconditional rollback. If the database rejects it (e.g. unknown column), the error goes back to Claude for **one repair**. Parser and sandbox errors share that single repair, and each one is listed in the response under `sandbox.repaired_errors`. `EXPLAIN` on the real database then rejects plans that are too expensive. |
-| 04 | **Confidence score, confirm when low** | [`confidence.py`](src/t2sql/confidence.py), [`store.py`](src/t2sql/store.py) | The model's self-reported score is adjusted by signals we can observe: assumptions made, columns that didn't resolve, a repair round, zero rows on the sandbox, and a large plan. Every adjustment is returned as a readable reason. Below the threshold, the API returns `needs_confirmation` with a single-use token. Confirming runs the **server-stored** SQL, so the confirm endpoint can never run arbitrary SQL. |
+| 04 | **Confidence score, confirm when low** | [`confidence.py`](src/t2sql/confidence.py), [`store.py`](src/t2sql/store.py) | The model's self-reported score is adjusted by signals we can observe: assumptions made, columns that didn't resolve, a repair round, zero rows on the sandbox, and a large plan. Every adjustment is returned as a readable reason. Below the threshold, the API returns `needs_confirmation` with a single-use token. Confirming runs the **server-stored** SQL, so the confirm endpoint can never run arbitrary SQL. Pending queries are kept in memory, or in Postgres to survive restarts and serve several workers ([see below](#keeping-confirmations-in-postgres)). |
 | 05 | **Results plus the SQL** | [`pipeline.py`](src/t2sql/pipeline.py), [`api.py`](src/t2sql/api.py) | Each response includes `generated_sql` (what the model wrote), `executed_sql` (what actually ran), the guardrail checks, the sandbox report, the confidence breakdown, and the rows. Each request is also written as one JSON line to the `t2sql.audit` log. |
 
 ### Defence in depth
@@ -260,6 +260,36 @@ All settings are environment variables with the `T2SQL_` prefix (see [`.env.exam
 | `T2SQL_STATEMENT_TIMEOUT_MS` | `5000` | Per-query timeout |
 | `T2SQL_MAX_PLAN_COST` | `5e6` | `EXPLAIN` cost ceiling on the target |
 | `T2SQL_MAX_REPAIRS` | `1` | Fix-up round trips after SQL that doesn't parse or fails on the sandbox (one shared budget) |
+| `T2SQL_CONFIRMATION_STORE_URL` | unset | Postgres database for pending confirmations; unset keeps them in memory |
+| `T2SQL_CONFIRMATION_TTL_SECONDS` | `600` | How long a confirmation token stays valid |
+
+### Keeping confirmations in Postgres
+
+By default, queries waiting for confirmation live in the server's memory. A restart loses them,
+and with several worker processes the confirm request can land on a worker that never saw the
+token. Set `T2SQL_CONFIRMATION_STORE_URL` to keep them in a Postgres table instead:
+
+```bash
+T2SQL_CONFIRMATION_STORE_URL=postgresql+psycopg://t2sql_app:app_dev_only@localhost:55432/t2sql_app
+```
+
+The demo database creates this for you (`docker compose up` with the `api` profile sets it
+already). If your Postgres volume predates it, recreate it with `docker compose down -v`.
+
+* **Its own database and role.** The table ([`db/app.sql`](db/app.sql)) lives in `t2sql_app`,
+  never in the database the model queries. There, it would appear in the schema shown to the
+  model, and model-written SQL could read other people's pending questions. The read-only role
+  cannot connect to `t2sql_app`, and its role, `t2sql_app`, can only read, insert and delete
+  rows in that one table. It cannot change rows, create tables or reach the shop data.
+* **Tokens are hashed.** Only a SHA-256 of each token is stored, so reading the table does not
+  give anyone a token they could confirm.
+* **Single use, even across workers.** Confirming is one `DELETE … RETURNING` statement, so when
+  two requests confirm the same token at once, exactly one of them gets the query.
+* **Expiry uses the database clock**, so workers with slightly different clocks agree on it.
+* **It fails closed.** If the store can't be reached, a low-confidence query is not run and the
+  answer says so, and confirming returns `503`. Either way, nothing runs.
+* **Stored SQL is checked again.** Confirming re-runs the guardrails on the stored SQL, so a row
+  changed by someone with write access to the table still cannot run a write.
 
 ## Tests
 
@@ -274,11 +304,17 @@ uv run pytest                        # + integration tests against docker compos
 * **API flow:** uses a fake model and fake databases, so it needs no network or API key.
 * **Integration:** literals such as `'%a%'` and `':x'` survive execution unchanged, writes fail at
   the database even when the guardrails are bypassed, the timeout fires, and introspection works.
+* **Confirmation store:** round trips through JSON give the same confirm answer as the memory
+  store, a failing store runs nothing, and tampered stored SQL is rejected. Against Postgres:
+  tokens are single use, eight concurrent confirms of one token run it once, expired tokens
+  fail, only token hashes are stored, and the two roles cannot reach each other's databases.
 * **Eval harness:** the grading rules, every gold query passing the guardrails, 30 near-miss
   queries the grader must reject, and an end-to-end check against Postgres. In that check, gold
   SQL scores 100% and a constant `SELECT 1` scores 0%.
 
-CI runs all of the above against a Postgres service container. CI never calls Claude.
+CI runs all of the above against a Postgres service container. CI never calls Claude. Locally,
+database tests skip when Postgres is not running; CI sets `T2SQL_REQUIRE_DATABASE=1`, so there
+they fail instead of skipping silently.
 
 ## Using your own database
 
@@ -289,7 +325,8 @@ CI runs all of the above against a Postgres service container. CI never calls Cl
 
 ## Limitations
 
-* Pending confirmations are kept in memory in a single process. Use Redis or a table when running
+* Pending confirmations are kept in memory unless `T2SQL_CONFIRMATION_STORE_URL` is set (see
+  [Keeping confirmations in Postgres](#keeping-confirmations-in-postgres)). Set it when running
   several workers.
 * The schema allowlist applies to the whole schema. For row-level or column-level restrictions,
   use Postgres views and grants on the read-only role.

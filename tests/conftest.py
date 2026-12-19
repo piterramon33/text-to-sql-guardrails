@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 
 import pytest
@@ -18,6 +19,17 @@ SCHEMA = SchemaInfo(
         "orders": {"id": "integer", "customer_id": "integer", "status": "text"},
     },
 )
+
+
+def database_unreachable(what: str) -> None:
+    """Skip a database test locally, but fail it where a database is required (CI).
+
+    A skipped test reads as a pass in a green run, so CI sets T2SQL_REQUIRE_DATABASE.
+    """
+    message = f"{what} not reachable; run `docker compose up -d db`"
+    if os.getenv("T2SQL_REQUIRE_DATABASE"):
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 def gen(sql: str | None, confidence: float = 0.95, assumptions=(), reason=None) -> Generation:
@@ -74,13 +86,14 @@ def settings() -> Settings:
 
 @pytest.fixture
 def make_pipeline(settings: Settings):
-    def factory(generator, sandbox=None, target=None) -> Pipeline:
+    def factory(generator, sandbox=None, target=None, store=None) -> Pipeline:
         return Pipeline(
             generator=generator,
             schema=SCHEMA,
             sandbox=sandbox or FakeExecutor("sandbox"),
             target=target or FakeExecutor("target"),
             settings=settings,
+            store=store,
         )
 
     return factory

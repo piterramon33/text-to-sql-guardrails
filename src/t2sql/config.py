@@ -42,7 +42,11 @@ class Settings(BaseSettings):
 
     # --- Confidence gate -------------------------------------------------------------------
     confidence_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
-    confirmation_ttl_seconds: int = 600
+    confirmation_ttl_seconds: int = Field(default=600, ge=1)
+    # Where queries waiting for confirmation are kept. Unset: in memory, one process only.
+    # Set it to a database of its own with a role that can write one table (see db/app.sql),
+    # never to the database the model queries.
+    confirmation_store_url: str | None = None
 
 
 @lru_cache

@@ -22,6 +22,9 @@ jobs:
       PGUSER: postgres
       PGPASSWORD: postgres_dev_only
       T2SQL_TEST_DATABASE_URL: postgresql+psycopg://t2sql_reader:reader_dev_only@localhost:5432/shop_sandbox
+      T2SQL_TEST_STORE_URL: postgresql+psycopg://t2sql_app:app_dev_only@localhost:5432/t2sql_app
+      # Database tests fail instead of skipping when these databases are unreachable.
+      T2SQL_REQUIRE_DATABASE: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5

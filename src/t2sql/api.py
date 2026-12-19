@@ -20,6 +20,7 @@ from t2sql.models import (
 )
 from t2sql.pipeline import Pipeline
 from t2sql.schema import introspect
+from t2sql.store import PostgresPendingStore, StoreError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -57,6 +58,13 @@ def build_pipeline(settings: Settings) -> Pipeline:
         sandbox=sandbox,
         target=target,
         settings=settings,
+        store=(
+            PostgresPendingStore.from_url(
+                settings.confirmation_store_url, settings.confirmation_ttl_seconds
+            )
+            if settings.confirmation_store_url
+            else None
+        ),
     )
 
 
@@ -97,7 +105,10 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
 
     @app.post("/query/confirm", response_model=QueryResponse, response_model_exclude_none=True)
     def confirm(body: ConfirmRequest, request: Request) -> QueryResponse:
-        resp = get_pipeline(request).confirm(body.token)
+        try:
+            resp = get_pipeline(request).confirm(body.token)
+        except StoreError as e:
+            raise HTTPException(503, f"{e} Nothing was run; try again shortly.") from e
         if resp is None:
             raise HTTPException(404, "Unknown or expired confirmation token.")
         return resp

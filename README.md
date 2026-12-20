@@ -193,7 +193,8 @@ uv run t2sql-ask --check "DELETE FROM orders"     # guardrails only; nothing is 
 
 `t2sql-ask` prints the status, the confidence and the reasons for it, the guardrail checks, the
 SQL that ran, and a table of results. For low-confidence answers it asks `Run it? [y/N]` before
-anything runs. Set `T2SQL_API_URL` if the API is not on `localhost:8000`.
+anything runs. Set `T2SQL_API_URL` if the API is not on `localhost:8000`, and
+`T2SQL_CLIENT_KEY` if it [needs a key](#api-keys).
 
 To run the API in Docker as well (experimental): `docker compose --profile api up -d --build`.
 If port 8000 is taken, set `API_PORT`.
@@ -244,12 +245,16 @@ curl -s localhost:8000/query/confirm -H 'content-type: application/json' -d '{"t
 | `GET` | `/schema` | | Tables and the schema text the model sees |
 | `GET` | `/health` | | `{"status": "ok"}` |
 
+With [API keys](#api-keys) set, every endpoint except `/health` needs
+`Authorization: Bearer <key>` and answers `401` without it.
+
 ## Configuration
 
 All settings are environment variables with the `T2SQL_` prefix (see [`.env.example`](.env.example)):
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
+| `T2SQL_API_KEYS` | unset | Who may call the API, as `name:key` pairs; unset means no key is needed |
 | `T2SQL_DATABASE_URL` | local `shop` | Target database (use a read-only role) |
 | `T2SQL_SANDBOX_DATABASE_URL` | local `shop_sandbox` | Sandbox copy; if unset, the dry run uses the target |
 | `T2SQL_ANTHROPIC_MODEL` | `claude-opus-5-5` | Claude model |
@@ -262,6 +267,35 @@ All settings are environment variables with the `T2SQL_` prefix (see [`.env.exam
 | `T2SQL_MAX_REPAIRS` | `1` | Fix-up round trips after SQL that doesn't parse or fails on the sandbox (one shared budget) |
 | `T2SQL_CONFIRMATION_STORE_URL` | unset | Postgres database for pending confirmations; unset keeps them in memory |
 | `T2SQL_CONFIRMATION_TTL_SECONDS` | `600` | How long a confirmation token stays valid |
+
+### API keys
+
+Without keys, anyone who can reach the server can query your data and spend your Claude
+credit. That is fine on your own machine, and the server logs a warning about it at startup.
+Before exposing it, make a key for each person or service:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+```bash
+T2SQL_API_KEYS=alice:<key>,bob:<key>       # on the server
+export T2SQL_CLIENT_KEY=<key>              # for t2sql-ask
+curl -s localhost:8000/schema -H 'Authorization: Bearer <key>'
+```
+
+* **Every endpoint except `/health` needs a key**, including `/schema` and `/validate`, which
+  reveal table and column names. The `/docs` page stays open and has an *Authorize* button.
+* **Only the key that asked can confirm.** To any other key the confirmation token looks
+  unknown (`404`), and trying it does not use it up.
+* **The audit log records the name**, as `caller`, and never the key.
+* **A malformed list stops the server** instead of leaving it open. The error says which entry
+  is wrong without printing it. Keys need at least 20 characters.
+* **To replace a key**, change it and restart the server. Keeping the same name keeps that
+  person's pending confirmations, if they are [stored in Postgres](#keeping-confirmations-in-postgres).
+
+Keys travel in a header, so use HTTPS for anything beyond localhost. All keys can do the same
+things, and there is no rate limit.
 
 ### Keeping confirmations in Postgres
 
@@ -304,6 +338,9 @@ uv run pytest                        # + integration tests against docker compos
 * **API flow:** uses a fake model and fake databases, so it needs no network or API key.
 * **Integration:** literals such as `'%a%'` and `':x'` survive execution unchanged, writes fail at
   the database even when the guardrails are bypassed, the timeout fires, and introspection works.
+* **API keys:** every endpoint in the API's own route list except `/health` refuses a missing or
+  wrong key, a key cannot confirm another key's query, and malformed keys stop startup without
+  being printed.
 * **Confirmation store:** round trips through JSON give the same confirm answer as the memory
   store, a failing store runs nothing, and tampered stored SQL is rejected. Against Postgres:
   tokens are single use, eight concurrent confirms of one token run it once, expired tokens
@@ -332,7 +369,8 @@ they fail instead of skipping silently.
   use Postgres views and grants on the read-only role.
 * The confidence score is a heuristic for routing questions to a human. It is not a calibrated
   probability. On the eval it asks too often (see [How accurate is it?](#how-accurate-is-it)).
-* There is no authentication on the API. Put it behind your own auth before exposing it.
+* API keys are off until you set `T2SQL_API_KEYS` (see [API keys](#api-keys)). They only decide
+  who may call the API: there are no per-key permissions and no rate limits.
 
 ## License
 

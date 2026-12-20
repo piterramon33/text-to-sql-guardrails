@@ -43,19 +43,19 @@ class JsonStore:
     def put(self, item: PendingQuery) -> str:
         token = f"token-{len(self.rows)}"
         item.expires_at = datetime(2030, 1, 1, tzinfo=UTC)
-        self.rows[_token_hash(token)] = (item.to_json(), item.expires_at)
+        self.rows[_token_hash(token, item.owner)] = (item.to_json(), item.expires_at)
         return token
 
-    def pop(self, token: str) -> PendingQuery | None:
-        row = self.rows.pop(_token_hash(token), None)
-        return PendingQuery.from_payload(json.loads(row[0]), row[1]) if row else None
+    def pop(self, token: str, owner: str | None = None) -> PendingQuery | None:
+        row = self.rows.pop(_token_hash(token, owner), None)
+        return PendingQuery.from_payload(json.loads(row[0]), row[1], owner) if row else None
 
 
 class BrokenStore:
     def put(self, item: PendingQuery) -> str:
         raise StoreError("The confirmation store is unavailable.")
 
-    def pop(self, token: str) -> PendingQuery | None:
+    def pop(self, token: str, owner: str | None = None) -> PendingQuery | None:
         raise StoreError("The confirmation store is unavailable.")
 
 
@@ -71,6 +71,7 @@ def test_token_hash_is_fixed_length_and_hides_the_token() -> None:
     assert len(_token_hash(token)) == 32
     assert token.encode() not in _token_hash(token)
     assert _token_hash(token) != _token_hash("abc-tokeN")
+    assert len({_token_hash(token, owner) for owner in (None, "alice", "bob")}) == 3
 
 
 def test_memory_store_tokens_are_single_use() -> None:

@@ -5,12 +5,26 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from t2sql.auth import parse_api_keys
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="T2SQL_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="T2SQL_",
+        extra="ignore",
+        # Validation errors would otherwise print the rejected value, API keys included.
+        hide_input_in_errors=True,
+    )
+
+    # --- API access -------------------------------------------------------------------------
+    # Comma-separated name:key pairs, e.g. "alice:<key>,bob:<key>". Every endpoint except
+    # /health then needs one of the keys. Unset: no authentication, for local use only.
+    # A plain string, because pydantic-settings would expect a list or dict as JSON.
+    api_keys: SecretStr | None = None
 
     # --- Databases -------------------------------------------------------------------------
     # Both URLs should log in as a SELECT-only role (see db/init). The sandbox is a small copy
@@ -47,6 +61,17 @@ class Settings(BaseSettings):
     # Set it to a database of its own with a role that can write one table (see db/app.sql),
     # never to the database the model queries.
     confirmation_store_url: str | None = None
+
+    @field_validator("api_keys")
+    @classmethod
+    def _check_api_keys(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            parse_api_keys(value.get_secret_value())
+        return value
+
+    def api_key_digests(self) -> dict[str, bytes]:
+        """Key name -> SHA-256 of the key. Empty when the API needs no key."""
+        return parse_api_keys(self.api_keys.get_secret_value() if self.api_keys else "")
 
 
 @lru_cache

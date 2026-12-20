@@ -44,9 +44,11 @@ class Pipeline:
 
     # -- public API ---------------------------------------------------------------------------
 
-    def ask(self, question: str) -> QueryResponse:
-        resp = self._ask(question)
-        self._audit(resp)
+    # `caller` is the name of the API key behind a request, or None when no keys are set.
+
+    def ask(self, question: str, caller: str | None = None) -> QueryResponse:
+        resp = self._ask(question, caller)
+        self._audit(resp, caller)
         return resp
 
     def check(self, sql: str) -> GuardrailReport:
@@ -56,9 +58,12 @@ class Pipeline:
         except GuardrailViolation as e:
             return e.report()
 
-    def confirm(self, token: str) -> QueryResponse | None:
-        """Run a stored query once. Raises StoreError if the store is unreachable; nothing runs."""
-        pending = self.store.pop(token)
+    def confirm(self, token: str, caller: str | None = None) -> QueryResponse | None:
+        """Run a stored query once, for the caller who asked.
+
+        Raises StoreError if the store is unreachable; nothing runs.
+        """
+        pending = self.store.pop(token, caller)
         if pending is None:
             return None
         resp = QueryResponse(
@@ -77,17 +82,17 @@ class Pipeline:
             validated = self._validate(pending.validated.sql)
         except GuardrailViolation as e:
             resp.status, resp.guardrails, resp.message = Status.REJECTED, e.report(), e.message
-            self._audit(resp)
+            self._audit(resp, caller)
             return resp
         resp.guardrails = validated.report()
         resp.executed_sql = validated.sql
         self._execute_target(resp, validated)
-        self._audit(resp)
+        self._audit(resp, caller)
         return resp
 
     # -- steps --------------------------------------------------------------------------------
 
-    def _ask(self, question: str) -> QueryResponse:
+    def _ask(self, question: str, caller: str | None) -> QueryResponse:
         resp = QueryResponse(status=Status.ERROR, question=question)
 
         # 01 schema + question -> model
@@ -188,7 +193,7 @@ class Pipeline:
             self.settings.confidence_threshold,
         )
         if resp.confidence.score < self.settings.confidence_threshold:
-            pending = PendingQuery(question, gen, validated, sandbox, resp.confidence)
+            pending = PendingQuery(question, gen, validated, sandbox, resp.confidence, owner=caller)
             try:
                 resp.confirmation_token = self.store.put(pending)
             except StoreError as e:
@@ -241,10 +246,11 @@ class Pipeline:
         )
 
     @staticmethod
-    def _audit(resp: QueryResponse) -> None:
+    def _audit(resp: QueryResponse, caller: str | None) -> None:
         audit_log.info(
             json.dumps(
                 {
+                    "caller": caller,
                     "status": resp.status.value,
                     "question": resp.question,
                     "executed_sql": resp.executed_sql,

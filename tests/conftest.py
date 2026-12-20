@@ -81,7 +81,8 @@ class FakeExecutor:
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(confidence_threshold=0.7, max_rows=100, max_repairs=1)
+    # api_keys is pinned so a key in the developer's own environment or .env can't change results.
+    return Settings(confidence_threshold=0.7, max_rows=100, max_repairs=1, api_keys=None)
 
 
 @pytest.fixture

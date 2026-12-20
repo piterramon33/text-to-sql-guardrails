@@ -43,6 +43,8 @@ class PendingQuery:
     sandbox: SandboxReport
     confidence: Confidence
     expires_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # Name of the API key that asked; only the same key can confirm. None: no keys configured.
+    owner: str | None = None
 
     def to_json(self) -> str:
         return json.dumps(
@@ -56,7 +58,9 @@ class PendingQuery:
         )
 
     @classmethod
-    def from_payload(cls, payload: dict[str, Any], expires_at: datetime) -> PendingQuery:
+    def from_payload(
+        cls, payload: dict[str, Any], expires_at: datetime, owner: str | None = None
+    ) -> PendingQuery:
         return cls(
             question=payload["question"],
             generation=Generation.model_validate(payload["generation"]),
@@ -64,6 +68,7 @@ class PendingQuery:
             sandbox=SandboxReport.model_validate(payload["sandbox"]),
             confidence=Confidence.model_validate(payload["confidence"]),
             expires_at=expires_at,
+            owner=owner,
         )
 
 
@@ -76,8 +81,11 @@ class ConfirmationStore(Protocol):
         """Save the item and return a new single-use token. Sets ``item.expires_at``."""
         ...
 
-    def pop(self, token: str) -> PendingQuery | None:
-        """Return and remove the item, or None if the token is unknown, used or expired."""
+    def pop(self, token: str, owner: str | None = None) -> PendingQuery | None:
+        """Return and remove the item, or None if the token is unknown, used or expired.
+
+        Another owner's token counts as unknown, and stays valid for its real owner.
+        """
         ...
 
 
@@ -90,7 +98,7 @@ class PendingStore:
 
     def __init__(self, ttl_seconds: int = 600) -> None:
         self.ttl = ttl_seconds
-        self._items: dict[str, tuple[float, PendingQuery]] = {}
+        self._items: dict[bytes, tuple[float, PendingQuery]] = {}
         self._lock = threading.Lock()
 
     def put(self, item: PendingQuery) -> str:
@@ -99,14 +107,14 @@ class PendingStore:
         item.expires_at = datetime.now(UTC) + timedelta(seconds=self.ttl)
         with self._lock:
             self._purge()
-            self._items[token] = (deadline, item)
+            self._items[_token_hash(token, item.owner)] = (deadline, item)
         return token
 
-    def pop(self, token: str) -> PendingQuery | None:
+    def pop(self, token: str, owner: str | None = None) -> PendingQuery | None:
         """Return and remove the item: each token can be confirmed once."""
         with self._lock:
             self._purge()
-            entry = self._items.pop(token, None)
+            entry = self._items.pop(_token_hash(token, owner), None)
         return entry[1] if entry else None
 
     def _purge(self) -> None:
@@ -115,10 +123,13 @@ class PendingStore:
             del self._items[key]
 
 
-def _token_hash(token: str) -> bytes:
+def _token_hash(token: str, owner: str | None = None) -> bytes:
     # Tokens are 192 random bits, so a plain SHA-256 is enough: there is nothing to brute-force.
     # Only the hash is stored, so reading the table does not hand out usable tokens.
-    return hashlib.sha256(token.encode()).digest()
+    # The owner is part of the hash, so a token only finds its row together with the name of
+    # the key that asked. Names can't contain a colon, so the two parts can't be confused.
+    value = token if owner is None else f"{owner}:{token}"
+    return hashlib.sha256(value.encode()).digest()
 
 
 _INSERT = text(
@@ -160,20 +171,24 @@ class PostgresPendingStore:
                 conn.execute(_PURGE)
                 item.expires_at = conn.execute(
                     _INSERT,
-                    {"token_hash": _token_hash(token), "payload": item.to_json(), "ttl": self.ttl},
+                    {
+                        "token_hash": _token_hash(token, item.owner),
+                        "payload": item.to_json(),
+                        "ttl": self.ttl,
+                    },
                 ).scalar_one()
         except SQLAlchemyError as e:
             _log.exception("could not save a pending confirmation")
             raise StoreError("The confirmation store is unavailable.") from e
         return token
 
-    def pop(self, token: str) -> PendingQuery | None:
+    def pop(self, token: str, owner: str | None = None) -> PendingQuery | None:
         try:
             with self.engine.begin() as conn:
-                row = conn.execute(_POP, {"token_hash": _token_hash(token)}).one_or_none()
+                row = conn.execute(_POP, {"token_hash": _token_hash(token, owner)}).one_or_none()
         except SQLAlchemyError as e:
             _log.exception("could not read a pending confirmation")
             raise StoreError("The confirmation store is unavailable.") from e
         if row is None:
             return None
-        return PendingQuery.from_payload(row.payload, row.expires_at)
+        return PendingQuery.from_payload(row.payload, row.expires_at, owner)

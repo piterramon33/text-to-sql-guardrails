@@ -2,6 +2,8 @@
 
 t2sql-ask "Revenue by product category"          # ask; prompts before low-confidence runs
 t2sql-ask --check "DELETE FROM orders"           # guardrails only, nothing is executed
+
+If the API needs a key, put yours in the T2SQL_CLIENT_KEY environment variable.
 """
 
 from __future__ import annotations
@@ -34,12 +36,16 @@ def post(base_url: str, path: str, body: dict) -> dict:
         data=json.dumps(body).encode(),
         headers={"content-type": "application/json"},
     )
+    if key := os.getenv("T2SQL_CLIENT_KEY", "").strip():
+        # "Unredirected", so a redirect to another host never receives the key.
+        req.add_unredirected_header("Authorization", f"Bearer {key}")
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:  # noqa: S310 - scheme checked above
             return json.load(resp)
     except urllib.error.HTTPError as e:
         detail = json.loads(e.read() or b"{}").get("detail", e.reason)
-        raise SystemExit(f"API error {e.code}: {detail}") from e
+        hint = " Set T2SQL_CLIENT_KEY to your key." if e.code == 401 else ""
+        raise SystemExit(f"API error {e.code}: {detail}{hint}") from e
     except urllib.error.URLError as e:
         raise SystemExit(f"Could not reach the API at {base_url}: {e.reason}") from e
 

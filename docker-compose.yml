@@ -32,5 +32,6 @@ services:
       T2SQL_SANDBOX_DATABASE_URL: postgresql+psycopg://t2sql_reader:${READER_PASSWORD:-reader_dev_only}@db:5432/shop_sandbox
       T2SQL_CONFIRMATION_STORE_URL: postgresql+psycopg://t2sql_app:${APP_PASSWORD:-app_dev_only}@db:5432/t2sql_app
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      T2SQL_API_KEYS: ${T2SQL_API_KEYS:-}
     ports:
       - "${API_PORT:-8000}:8000"

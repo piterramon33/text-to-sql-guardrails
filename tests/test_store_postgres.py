@@ -57,6 +57,17 @@ def test_unknown_token_returns_none(store) -> None:
     assert store.pop("not-a-real-token") is None
 
 
+def test_only_the_owner_can_confirm(store) -> None:
+    item = sample()
+    item.owner = "alice"
+    token = store.put(item)
+    assert store.pop(token, "bob") is None
+    assert store.pop(token) is None
+    back = store.pop(token, "alice")  # the failed attempts did not use it up
+    assert back is not None
+    assert back.owner == "alice"
+
+
 def test_only_the_hash_of_the_token_is_stored(store) -> None:
     token = store.put(sample())
     try:

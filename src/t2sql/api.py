@@ -110,7 +110,7 @@ def create_app(pipeline: Pipeline | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Text-to-SQL with Guardrails",
-        version="0.1.0",
+        version="1.0.0",
         description=(
             "Ask questions in plain language. Claude writes SQL, sqlglot blocks anything that "
             "is not a read, a sandbox dry run catches errors, low-confidence queries wait for "

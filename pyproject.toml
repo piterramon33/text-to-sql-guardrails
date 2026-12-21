@@ -1,6 +1,6 @@
 [project]
 name = "text-to-sql-guardrails"
-version = "0.1.0"
+version = "1.0.0"
 description = "Natural-language questions to safe, auditable, read-only SQL with Claude and layered guardrails."
 readme = "README.md"
 license = { text = "MIT" }
